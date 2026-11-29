@@ -113,9 +113,23 @@ Outputs in `shim/out/`:
 
 | File | What it is |
 | --- | --- |
-| `Image` | the shim, with the kernel payload and QCDT appended |
+| `Image` | the shim (payload and DTBs are not appended to it on this board) |
 | `riva.adt` | the Apple device tree the kernel will read |
-| `riva-shim-boot.img` | the Android boot image v0 to boot |
+| `riva-shim-boot.img` | an Android boot image v0 -- **not bootable yet***, see below |
+
+Then wrap it in the shape LK actually accepts. riva will not take a raw kernel
+with a DTB table: `dtb not found` for QCDT v1/v3, a bootloader crash into
+`QHSUSB__BULK` for v2 or for bare FDTs. What it takes is MIUI's own layout -- a
+gzip'd kernel with Qualcomm's bare reference FDTs behind it:
+
+```sh
+python3 tools/mkgzimage.py shim/out/riva-shim-boot.img \
+        /path/to/stock/boot.img shim/out/riva-shim-gz.img
+```
+
+`shim/out/riva-shim-gz.img` is the file to boot. On hardware it answers
+`Booting OKAY` and the shim runs; see [riva-boot-status.md](riva-boot-status.md)
+for the full table of what each other layout did.
 
 Inspect what the kernel will be told, before you trust it:
 
@@ -144,7 +158,7 @@ it through — a mismatch is an immediate, silent bootloader failure.
 ## 5. First boot, writing nothing
 
 ```sh
-fastboot boot shim/out/riva-shim-boot.img
+fastboot boot shim/out/riva-shim-gz.img
 ```
 
 `fastboot boot` loads the image into RAM and runs it. It does not write flash,

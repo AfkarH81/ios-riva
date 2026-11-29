@@ -26,6 +26,10 @@ import sys
 QCDT_MAGIC = b'QCDT'
 BOOT_MAGIC = b'ANDROID!'
 FDT_MAGIC = b'\xd0\x0d\xfe\xed'
+# dtbTool writes one stride per QCDT generation, and LK derives it from the
+# version field exactly like this. A 40-byte table labelled v1 is why an
+# earlier attempt came back as "dtb not found".
+ENTRY_SIZE = {1: 20, 2: 24, 3: 40}
 
 
 def boot_header(blob):
@@ -57,40 +61,49 @@ LAYOUTS = (
 
 
 def qcdt_entries(table):
-	"""Detect the entry layout and return (version, layout, entries) or raise."""
+	"""Parse a QCDT table written by dtbTool (v1/v2/v3) or raise.
+
+	Entry stride comes from the version -- v1 20 bytes, v2 24, v3 40 (v3 adds a
+	subtype and four pmic ids). Offsets are 32-bit and page aligned; every entry
+	has to point at a real FDT, which is what makes a wrong stride detectable.
+	"""
 	if table[:4] != QCDT_MAGIC:
 		raise ValueError('no QCDT magic')
 	if len(table) < 12:
 		raise ValueError('truncated header')
 	version, count = struct.unpack_from('<II', table, 4)
-	if not 1 <= count <= 64:
+	if version not in ENTRY_SIZE:
+		raise ValueError(f'unsupported version {version}')
+	stride = ENTRY_SIZE[version]
+	if not 1 <= count <= 4096:
 		raise ValueError(f'implausible entry count {count}')
-
-	problems = []
-	for name, stride, pair_at, pair_fmt in LAYOUTS:
-		header_end = 12 + count * stride
-		if header_end > len(table):
-			continue
-		out = []
-		try:
-			for i in range(count):
-				base = 12 + i * stride
-				platform, variant, soc_rev = struct.unpack_from('<III', table, base)
-				off, size = struct.unpack_from(pair_fmt, table, base + pair_at)
-				dtb_id = struct.unpack_from('<I', table, base + pair_at + struct.calcsize(pair_fmt))[0]
-				if off < header_end:
-					raise ValueError(f'entry {i}: dtb offset {off:#x} inside the header')
-				if size < 8 or off + size > len(table):
-					raise ValueError(f'entry {i}: dtb {off:#x}+{size:#x} outside the table')
-				if table[off:off + 4] != FDT_MAGIC:
-					raise ValueError(f'entry {i}: no FDT magic at {off:#x}')
-				out.append({'platform': platform, 'variant': variant, 'soc_rev': soc_rev,
-				            'offset': off, 'size': size, 'id': dtb_id})
-		except ValueError as exc:
-			problems.append(f'{name}: {exc}')
-			continue
-		return version, name, out
-	raise ValueError('no layout matched (' + '; '.join(problems) + ')')
+	if 12 + stride * count + 4 > len(table):
+		raise ValueError('entries run past the kernel field')
+	out = []
+	for i in range(count):
+		base = 12 + i * stride
+		chipset, platform = struct.unpack_from('<II', table, base)
+		o = base + 8
+		subtype = 0
+		if version >= 2:
+			subtype = struct.unpack_from('<I', table, o)[0]
+			o += 4
+		rev = struct.unpack_from('<I', table, o)[0]
+		o += 4
+		pmic = (0, 0, 0, 0)
+		if version >= 3:
+			pmic = struct.unpack_from('<4I', table, o)
+			o += 16
+		off, size = struct.unpack_from('<II', table, o)
+		if size < 8 or off + size > len(table):
+			raise ValueError(f'entry {i}: dtb {off:#x}+{size:#x} outside the table')
+		if off < 12 + stride * count:
+			raise ValueError(f'entry {i}: dtb offset {off:#x} inside the entries')
+		if table[off:off + 4] != FDT_MAGIC:
+			raise ValueError(f'entry {i}: no FDT magic at {off:#x}')
+		out.append({'chipset': chipset, 'platform': platform, 'subtype': subtype,
+		            'rev': rev, 'pmic': pmic, 'offset': off, 'size': size})
+	return version, f'v{version}/{stride}B', out
 
 
 def find_tables(kernel):
@@ -203,10 +216,9 @@ def main():
     print(f'QCDT v{version_q} ({layout}) at kernel+{at:#x}, {len(entries)} DTBs, '
           f'{len(table)} bytes to end of kernel field')
     for i, e in enumerate(entries):
-        print(f'  [{i}] platform={e["platform"]:#x} variant={e["variant"]:#x} '
-              f'soc_rev={e["soc_rev"]:#x} id={e["id"]:#x} '
-              f'dtb {e["offset"]:#x}+{e["size"]:#x} '
-              f'({table[e["offset"]:e["offset"] + 4].hex()} magic)')
+        print(f'  [{i}] chipset={e["chipset"]:#x} platform={e["platform"]:#x} '
+              f'subtype={e["subtype"]:#x} rev={e["rev"]:#x} pmic={e["pmic"]} '
+              f'dtb {e["offset"]:#x}+{e["size"]:#x}')
     if a.info:
         return
     if not a.out:
