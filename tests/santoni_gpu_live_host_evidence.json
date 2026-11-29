@@ -2305,7 +2305,7 @@
     "tests/test_santoni_gpu_live_adapter.c": "a0b691d56e1b74b031ee87ef64ffd938f5fe672eb2e5688a057694f2c7a931d0",
     "tests/test_santoni_gpu_live.py": "eb51dcfda663a45b59148196204a65b9627929190d9c2177a570c13d5dff6331",
     "tests/test_santoni_gpu_session.c": "106c28ae22c82f8f3b76dd841ff358f667b7860c661ab750742e81e02b31f168",
-    "tests/test_santoni_gpu_mock.c": "8a7de12d8eafa69d2f95df2414cfcf5fb721d8dc017b4614a0d4b8964a961aec",
+    "tests/test_santoni_gpu_mock.c": "e809b32ff8b6f1b3cc6ade259fe1869e101c4f8e2e758830ca5d45d964fe509a",
     "tests/reconstruct_santoni_touch.py": "c249ccf32a2114774ca7ce9e0ef5ba19bc1196d2c6ce795f59ddcc6f5b29ae48"
   },
   "public_metadata_redaction": {
