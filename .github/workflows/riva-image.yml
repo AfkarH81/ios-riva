@@ -55,6 +55,7 @@ jobs:
       - name: Device tree summary
         run: |
           set -euo pipefail
+          mkdir -p out
           python3 tools/adt.py dump "shim/out/${DEVICE}.adt" > "out/${DEVICE}.adt.txt"
           cp "shim/out/${DEVICE}.adt" "out/${DEVICE}.adt"
           cpus=$(grep -c "device_type = 'cpu'" "out/${DEVICE}.adt.txt")

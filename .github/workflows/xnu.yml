@@ -26,7 +26,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [main, santoni]
+    branches: [main, santoni, riva]
     paths:
       - "xnu/patches/**"
       - ".github/workflows/xnu.yml"
