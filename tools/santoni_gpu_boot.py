@@ -342,6 +342,25 @@ def require_hardware_power(ci, commit, run_id, kernel_sha, remoted_platform=Fals
             raise ValueError('tested power image did not enable the exact remoted workaround context')
 
 
+def expand_recipe(recipe):
+    """Resolve the recipe's own $DEVICE/$CPUS declarations. Returns (recipe, board).
+
+    shim/build.sh declares the default board and that board's core count, then
+    interpolates both into CMDLINE. A packager that read the literal `$CPUS`
+    would bind a variable instead of a boot argument, so evaluate just those
+    two declarations -- no shell is run.
+    """
+    default = re.search(r'^DEVICE="\$\{DEVICE:-([A-Za-z0-9_]+)\}"', recipe, re.MULTILINE)
+    if not default:
+        return recipe, None
+    board = default.group(1)
+    cpus = re.search(r'^%s\)\s*CPUS=(\d+)\s*;;' % re.escape(board), recipe, re.MULTILINE)
+    resolved = re.sub(r'\$\{?DEVICE\}?', board, recipe)
+    if cpus:
+        resolved = re.sub(r'\$\{?CPUS\}?', cpus.group(1), resolved)
+    return resolved, board
+
+
 def command_args(line):
     """Use an unambiguous subset of XNU's grammar: ASCII, spaces, unique keys.
 
@@ -355,7 +374,8 @@ def command_args(line):
         if not token:
             continue
         name, equals, value = token.partition('=')
-        if token in ('-v', 'santoni'):
+        # Bare labels: -v, and the board name appended to the recipe.
+        if token in ('-v', 'santoni', 'riva'):
             name, value = token, '1'
         elif (not equals or not value or '=' in value or
               not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]*', name)):
@@ -380,6 +400,11 @@ def command_line(commit, mode, visible_console=False, zap_preflight=False, zap_s
     session_role = session or user or user_preflight or user_exec or render_test
     recipe = subprocess.check_output(['git', 'show', f'{commit}:shim/build.sh'],
                                      cwd=ROOT, text=True)
+    # The recipe names the board and its core count through shell variables and
+    # declares both itself. Resolve them the way the shell would with DEVICE
+    # unset, so the packager binds a concrete command line. Recipes that
+    # predate the per-board variables are left exactly as they are.
+    recipe, board = expand_recipe(recipe)
     lines = re.findall(r'^CMDLINE="([^"]+)"$', recipe, re.MULTILINE)
     if len(lines) != 1:
         raise ValueError('committed recipe has an ambiguous command line')
