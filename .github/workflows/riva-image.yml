@@ -1,0 +1,95 @@
+name: riva-image
+
+# Builds the flashable artefacts for the Redmi 5A (riva) on a Linux runner:
+#   * the AArch64 freestanding shim (shim/), cross-compiled with clang/lld
+#   * the Apple Device Tree for riva (tools/mkadt.py --device riva)
+#   * the Android boot.img v0 wrapper (tools/mkbootimg.py)
+#
+# The XNU kernel itself cannot be built here: it needs macOS + Xcode 16, see
+# .github/workflows/xnu.yml. This job produces the boot image that carries it.
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: Target board
+        default: riva
+        type: choice
+        options: [riva, santoni]
+  push:
+    branches: [riva, main, santoni]
+    paths:
+      - "shim/**"
+      - "tools/mkadt.py"
+      - "tools/mkpayload.py"
+      - "tools/mkbootimg.py"
+      - "tools/adt.py"
+      - "tests/run_tests.sh"
+      - ".github/workflows/riva-image.yml"
+
+concurrency:
+  group: riva-image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEVICE: ${{ inputs.device || 'riva' }}
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm python3 cpio jq
+          clang --version
+          ld.lld --version
+          for t in llvm-objcopy llvm-readelf llvm-nm jq; do command -v "$t"; done
+
+      - name: Build shim, boot.img, ADT and run host contracts
+        run: DEVICE="$DEVICE" bash shim/build.sh 2>&1 | tee build.log
+
+      - name: Device tree summary
+        run: |
+          set -euo pipefail
+          python3 tools/adt.py dump "shim/out/${DEVICE}.adt" > "out/${DEVICE}.adt.txt"
+          cp "shim/out/${DEVICE}.adt" "out/${DEVICE}.adt"
+          cpus=$(grep -c "device_type = 'cpu'" "out/${DEVICE}.adt.txt")
+          echo "cpus=$cpus"
+          test "$cpus" -eq "$([ "$DEVICE" = riva ] && echo 4 || echo 8)"
+          head -8 "out/${DEVICE}.adt.txt"
+
+      - name: Assert the packaged image matches the target
+        run: |
+          set -euo pipefail
+          IMG="shim/out/${DEVICE}-shim-boot.img"
+          test -s "$IMG"
+          python3 - "$IMG" "$DEVICE" <<'PY'
+          import struct, sys
+          img, device = sys.argv[1], sys.argv[2]
+          b = open(img, 'rb').read()
+          assert b[:8] == b'ANDROID!', 'boot magic'
+          kernel_size, kernel_addr, ramdisk_size, ramdisk_addr = struct.unpack_from('<4I', b, 8)
+          cmdline = b[64:64 + 512].split(b'\0')[0].decode()
+          cpus = '4' if device == 'riva' else '8'
+          print(f'kernel {kernel_size}B @ {kernel_addr:#x}  ramdisk {ramdisk_size}B')
+          print(f'cmdline: {cmdline}')
+          assert f'cpus={cpus}' in cmdline, 'cpus count'
+          assert cmdline.rstrip().endswith(device), 'board label'
+          assert kernel_addr == 0x80008000, 'kernel load address'
+          PY
+
+      - name: Upload flashable artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.DEVICE }}-boot-image
+          path: |
+            shim/out/${{ env.DEVICE }}-shim-boot.img
+            out/${{ env.DEVICE }}.adt
+            out/${{ env.DEVICE }}.adt.txt
+            build.log
+          if-no-files-found: error
+          retention-days: 14

@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""Build the minimal Apple Device Tree that the SANTONI xnu needs to boot.
+"""Build the minimal Apple Device Tree that the Sweet xnu needs to boot.
 
 Only what the early boot path actually reads; every MMIO
-address comes from the santoni (Redmi 4X, MSM8937) live FDT.
-Usage:  mkadt.py OUT.adt [--dump] [--qemu] [--native]
+address comes from the live FDT of the target (see DEVICES).
+
+Supported targets:
+  santoni  Redmi 4X, MSM8937, 8x A53 in two clusters, Adreno 505
+  riva     Redmi 5A, MSM8917, 4x A53 in one cluster, Adreno 308
+
+Usage:  mkadt.py OUT.adt [--device NAME] [--dump] [--qemu] [--native]
+The device defaults to $SWEET_ADT_DEVICE, else santoni.
 """
 import hashlib, os, struct, sys
 
@@ -30,6 +36,38 @@ QEMU_GICD, QEMU_GICC, QEMU_TIMEBASE = 0x08000000, 0x08010000, 62500000
 QEMU_VTIMER_INTID = 27
 
 BOOT_MANIFEST_HASH = hashlib.sha384(b'santoni boot manifest').digest()
+
+# Per-target hardware description. Everything that differs between the
+# Qualcomm boards of this SoC family lives here, so the tree builder below
+# stays a single code path.
+#
+# cpu_phys_ids: MPIDR Aff0/Aff1 values in *logical* order. LK/ABL boots on the
+#   A53 cluster at Aff1=1, and XNU requires the boot CPU to be logical CPU 0,
+#   so that cluster is always listed first. riva has only that cluster.
+# dram: MIUI/ABL carve-outs end at 0x92280000 on both boards (qseecom, smem,
+#   reserved, rmtfs); the 640 MiB budget keeps the top below 0xC0000000, the
+#   window the 4 KiB bootstrap pmap can map in one L1 entry.
+DEVICES = {
+	'santoni': {
+		'soc': 'msm8937',
+		'soc_compat': ['xiaomi,santoni', 'xiaomi,sweet', 'qcom,msm8937'],
+		'cpu_compat': ['arm,cortex-a53', 'qcom,kryo470', 'ARM,v8'],
+		'cpu_phys_ids': [0x100, 0x101, 0x102, 0x103, 0x000, 0x001, 0x002, 0x003],
+		'cpu_clock': {1: 1401600000, 0: 1094400000},
+		'ecid': 0x53414e544f4e4901,	# 'SANTONI' + 1, synthetic
+	},
+	'riva': {
+		'soc': 'msm8917',
+		'soc_compat': ['xiaomi,riva', 'xiaomi,sweet', 'qcom,msm8917'],
+		'cpu_compat': ['arm,cortex-a53', 'qcom,kryo250', 'ARM,v8'],
+		# MSM8917: four A53 at Aff1=1 (msm8917.dtsi cpu@100..cpu@103),
+		# one cluster, one L2. No Cluster 0 exists on this part.
+		'cpu_phys_ids': [0x100, 0x101, 0x102, 0x103],
+		'cpu_clock': {1: 1401600000},
+		'ecid': 0x5349564152495601,	# 'SIVARIV' region tag + 1, synthetic
+	},
+}
+
 
 # The iOS userland is the iPhone X (iPhone10,3 / D22AP) IPSW. MobileGestalt
 # derives product type, device class, home-button-less UI, artwork etc. from
@@ -64,8 +102,12 @@ def node(name, props=(), children=()):
     return n
 
 
-def build(seed=None, qemu=False, native=False):
+def build(seed=None, qemu=False, native=False, device=None):
     """qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (tools/qemu-sweet.py)."""
+    device = device or os.environ.get('SWEET_ADT_DEVICE') or 'santoni'
+    if device not in DEVICES:
+        raise SystemExit(f'mkadt: unknown device {device!r} (have {", ".join(DEVICES)})')
+    dev = DEVICES[device]
     phys_base, mem_size = PHYS_BASE, MEM_SIZE
     gicd, gicc, timebase = (QEMU_GICD, QEMU_GICC, QEMU_TIMEBASE) if qemu else (GICD, GICC, TIMEBASE)
     seed = seed if seed is not None else os.urandom(64)
@@ -78,8 +120,8 @@ def build(seed=None, qemu=False, native=False):
         ('dram-size', u64(mem_size)),
         ('random-seed', seed),
         ('debug-enabled', u32(1)),
-        ('firmware-version', cstr('santoni-shim')),
-        ('system-firmware-version', cstr('santoni-shim')),
+        ('firmware-version', cstr(f'{device}-shim')),
+        ('system-firmware-version', cstr(f'{device}-shim')),
         # iBoot's SHA-384 of the boot manifest; /sbin/mount -P 1 exits unless
         # it exists (bind mounts /private/preboot/<hex>/usr/standalone/firmware,
         # tolerating a missing directory). Fixed stand-in value.
@@ -96,7 +138,7 @@ def build(seed=None, qemu=False, native=False):
         # files), so e.g. DataMigration never records LastSystemVersion and
         # migrates on every boot. Synthetic ECID (not the phone's); chip-id
         # of the A11 that the iPhone X userland expects.
-        ('unique-chip-id', struct.pack('<Q', SWEET_ECID)),
+        ('unique-chip-id', struct.pack('<Q', dev['ecid'])),
         ('chip-id', u32(0x8015)),
         # Security status as on a dev-fused, undemoted board (tuple 0,0,1,1):
         # MobileGestalt reads these from /chosen, and mobileactivationd's
@@ -114,23 +156,23 @@ def build(seed=None, qemu=False, native=False):
         # with CSR_ALLOW_UNRESTRICTED_FS (vm_unix.c shared region checks).
         node('asmb', [ph(), ('lp-sip0', u64(0x6f)), ('lp-sip1', u32(1))])])
 
-    # Qualcomm MSM8937 Octa-core Cortex-A53
-    # LK boots on Cluster 1 Core 0 (MPIDR 0x100).
-    # XNU and SweetCPU require the boot CPU to be logical CPU 0.
-    # List Cluster 1 (0x100-0x103) as cpu0-cpu3, and Cluster 0 (0x000-0x003) as cpu4-cpu7.
-    cpu_phys_ids = [0x100, 0x101, 0x102, 0x103, 0x000, 0x001, 0x002, 0x003]
+    # Cortex-A53 array of the target SoC (see DEVICES for the topology).
+    # LK/ABL boots on the Aff1=1 cluster, and XNU requires the boot CPU to be
+    # logical CPU 0, so DEVICES lists that cluster first.
+    cpu_phys_ids = dev['cpu_phys_ids']
     cpu_nodes = []
     for i, phys_id in enumerate(cpu_phys_ids):
         cluster = phys_id >> 8
         core = phys_id & 3
-        clk = 1401600000 if cluster == 1 else 1094400000
-        # By default, Core 4 (0x100) is marked running because LK boots on the high-performance cluster.
-        # Bare-metal shim loader dynamically updates state based on live MPIDR_EL1.
+        clk = dev['cpu_clock'].get(cluster, 1094400000)
+        # By default the boot core is marked running; the bare-metal shim
+        # loader rewrites these from the live MPIDR_EL1.
         state = 'running' if phys_id == 0x100 else 'stopped'
         cn = node(f'cpu{i}', [
             ph(),
             ('device_type', cstr('cpu')),
-            ('compatible', cstr('arm,cortex-a53') + cstr('qcom,kryo470') + cstr('ARM,v8')),
+            ('compatible', cstr(dev['cpu_compat'][0]) + cstr(dev['cpu_compat'][1]) +
+                           cstr(dev['cpu_compat'][2])),
             ('reg', u32(phys_id)),
             ('cpu-id', u32(i)),
             ('cluster-id', u32(cluster)),
@@ -239,11 +281,12 @@ def build(seed=None, qemu=False, native=False):
     product = [node('product', [ph()] + product_props)] if product_props else []
 
     # Identity of the iPhone X whose userland runs here: compatible[0] is
-    # hw.model/hw.target (D22AP), model is hw.machine/hw.product
-    # (iPhone10,3). 'xiaomi,santoni' and qcom,msm8937 match our target silicon.
+    # hw.model/hw.target (D22AP), model is hw.machine/hw.product (iPhone10,3).
+    # The trailing entries name the silicon we actually run on.
     return node('device-tree', [
         ph(),
-        ('compatible', cstr('D22AP') + cstr('iPhone10,3') + cstr('xiaomi,santoni') + cstr('xiaomi,sweet') + cstr('qcom,msm8937') + cstr('AppleARM')),
+        ('compatible', cstr('D22AP') + cstr('iPhone10,3') +
+                       b''.join(cstr(c) for c in dev['soc_compat']) + cstr('AppleARM')),
         ('model', cstr('iPhone10,3')),
         ('target-type', cstr('D22')),
         ('target-sub-type', cstr('D22AP')),
@@ -255,9 +298,15 @@ def build(seed=None, qemu=False, native=False):
 
 if __name__ == '__main__':
     if len(sys.argv) < 2:
-        print("Usage: mkadt.py OUT.adt [--dump] [--qemu] [--native]", file=sys.stderr)
+        print("Usage: mkadt.py OUT.adt [--device NAME] [--dump] [--qemu] [--native]",
+              file=sys.stderr)
+        print(f"       devices: {' '.join(DEVICES)}", file=sys.stderr)
         sys.exit(1)
-    root = build(qemu='--qemu' in sys.argv, native='--native' in sys.argv)
+    device = None
+    if '--device' in sys.argv:
+        device = sys.argv[sys.argv.index('--device') + 1]
+    root = build(qemu='--qemu' in sys.argv, native='--native' in sys.argv,
+                 device=device)
     blob = adt.serialize(root)
     out_path = sys.argv[1]
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)

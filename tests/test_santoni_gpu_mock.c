@@ -2,7 +2,12 @@
  * Separate CPU/PoC views, a real 4K page-table walker, and bounded MMIO model.
  * This proves driver contracts, NOT actual Adreno execution or TZ acceptance.
  */
+/* Guarded: this file is #included by harnesses that already pulled in a
+ * system header, where features.h has set (or defaulted) the macro and an
+ * unguarded redefine is -Wmacro-redefined. */
+#ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200112L
+#endif
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -320,10 +325,14 @@ static void trace(void *ctx,const char *s,uint32_t a,uint32_t b,uint32_t c)
 static void init(struct model *m,enum injection inject)
 {
     memset(m,0,sizeof(*m)); m->inject=inject;
-    void *cpu=NULL, *dma=NULL;
-    assert(posix_memalign(&cpu,SGPU_PAGE,SGPU_POOL_BYTES)==0);
-    assert(posix_memalign(&dma,SGPU_PAGE,SGPU_POOL_BYTES)==0);
-    m->cpu=cpu; m->dma=dma;
+    /* aligned_alloc is C11, so it does not depend on the POSIX feature-test
+     * macro being defined before the first system header. This file is also
+     * #included by harnesses that have already pulled in <stdlib.h>, where
+     * posix_memalign is then not declared (and _POSIX_C_SOURCE below is too
+     * late to change features.h). */
+    size_t pool = (SGPU_POOL_BYTES + SGPU_PAGE - 1) & ~(size_t)(SGPU_PAGE - 1);
+    m->cpu = aligned_alloc(SGPU_PAGE, pool);
+    m->dma = aligned_alloc(SGPU_PAGE, pool);
     assert(m->cpu && m->dma);
     memset(m->cpu,0xa5,SGPU_POOL_BYTES); memset(m->dma,0,SGPU_POOL_BYTES);
     for(unsigned b=0;b<SG_BLOCKS;b++) {

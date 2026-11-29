@@ -77,8 +77,20 @@ static int magic_ok(const char *m)
 
 typedef void (*xnu_entry_t)(uint64_t boot_args_pa);
 
-/* build.sh appends the payload to the Image at the first 4K boundary after _end */
+/*
+ * build.sh appends the payload to the Image at the first 4K boundary after the
+ * end of the shim. On the device that is the linker's `_end`; the host test
+ * cannot use that name because ELF reserves `_end` for end-of-.bss (Mach-O
+ * mangles the C symbol to __end and does not collide), so it substitutes a
+ * private buffer through SHIM_IMAGE_END_SYMBOL.
+ */
+#ifdef SHIM_IMAGE_END_SYMBOL
+extern char SHIM_IMAGE_END_SYMBOL[];
+#define shim_image_end SHIM_IMAGE_END_SYMBOL
+#else
 extern char _end[];
+#define shim_image_end _end
+#endif
 
 /*
  * Traverse Apple Device Tree buffer at base, finding every "device_type" == "cpu"
@@ -148,7 +160,7 @@ static uintptr_t adt_walk_fix_cpus(uintptr_t base, uintptr_t off, uintptr_t tota
 const char *loader_boot(uintptr_t dtb)
 {
 	uint64_t rd_start, rd_end;
-	uintptr_t emb = ((uintptr_t)_end + 0xfff) & ~0xfffUL;
+	uintptr_t emb = ((uintptr_t)shim_image_end + 0xfff) & ~0xfffUL;
 
 	/*
 	 * Payload can ride either behind the shim in the kernel Image (embedded),

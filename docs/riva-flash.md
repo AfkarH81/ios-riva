@@ -1,0 +1,208 @@
+# Running it on the Redmi 5A (riva)
+
+Everything here is written for a **2 GB / 16 GB riva with an unlocked
+bootloader**. Nothing in this document has been executed on riva hardware yet;
+it is the procedure the port was built for, in the order that fails cheapest.
+
+Read [riva-port.md](riva-port.md) first for what was actually verified.
+
+## 0. What you need
+
+| Item | Why |
+| --- | --- |
+| riva with unlocked bootloader | `fastboot` refuses a locked bootloader. Xiaomi's Mi Unlock wipes the phone and usually imposes a waiting period. |
+| Stock MIUI **fastboot** ROM for riva | The only trustworthy source of `images/boot.img`, which carries the board's device-tree table. Not the recovery-flashable zip. |
+| `adb`, `fastboot` | Host tools. |
+| Python 3, `clang`, `lld`, `llvm-objcopy/readelf/nm`, `cpio` | Building the shim locally, or use the CI job. |
+| A macOS-built XNU kernel | `.github/workflows/xnu.yml` on your fork produces it. Cannot be built on Linux. |
+| iPhone X (iPhone10,3) IPSW | The userland. Needed only from step 6. |
+
+**Understand the risk.** This replaces the boot image and the `userdata`
+partition. `userdata` is your apps and photos. The steps below back it up
+first, and step 5 boots *without writing anything*, so the first test cannot
+brick the phone.
+
+## 1. Back up the stock partitions
+
+Do this before anything else. Boot a riva TWRP (`fastboot boot twrp.img`) and:
+
+```sh
+adb shell 'ls -l /dev/block/bootdevice/by-name/'
+adb shell 'dd if=/dev/block/bootdevice/by-name/boot     of=/sdcard/stock-boot.img'
+adb shell 'dd if=/dev/block/bootdevice/by-name/recovery of=/sdcard/stock-recovery.img'
+adb shell 'blockdev --getsize64 /dev/block/bootdevice/by-name/userdata'
+adb pull /sdcard/stock-boot.img
+adb pull /sdcard/stock-recovery.img
+```
+
+Keep `stock-boot.img`. It is your way back:
+
+```sh
+fastboot flash boot stock-boot.img
+```
+
+Note the `userdata` size printed above. You need it in step 6, and it is the
+number that decides whether an iOS root fits at all.
+
+## 2. Extract the device-tree table from the stock boot image
+
+LK does not find DTBs in a filesystem: it looks for a table appended to the
+kernel image at `kernel_addr + image_size`. Replace the kernel and that table
+is gone, so the bootloader hands the shim no DTB and nothing works. Take the
+board's own table out of the stock image:
+
+```sh
+python3 tools/extract_qcdt.py /path/to/images/boot.img \
+        resources/riva_appended_dtbs.bin --info
+```
+
+Expect several entries and a `d00dfeed` magic on each. Then run it again
+without `--info` to write the file. `shim/build.sh` appends it automatically
+and warns if it is missing.
+
+> Some boards keep their DTBs in a separate `dtbo` partition instead. If the
+> tool reports no table, stop and say so rather than borrowing santoni's — the
+> addresses in it are for different silicon.
+
+## 3. Get a kernel
+
+On your fork, run **Actions → xnu → Run workflow** with:
+
+| Input | Value |
+| --- | --- |
+| `macos_version` | `13.5` (XNU 8796, iOS 16 era) |
+| `machine_config` | `SANTONI` |
+| `kernel_config` | `DEVELOPMENT` |
+| `userspace_only` | `false` |
+
+No riva machine config is needed: riva is the same Cortex-A53 / ARMv8.0 board
+config as santoni. Download the `xnu-kernel` artifact and take the `kernel.*`
+Mach-O from it.
+
+The job also fails loudly if any `santoni` bring-up patch was skipped, which is
+the failure mode you care about — a silently unapplied hunk produces a kernel
+that builds and does not boot.
+
+## 4. Build the boot image
+
+```sh
+DEVICE=riva bash shim/build.sh /path/to/kernel.development.santoni
+```
+
+Outputs in `shim/out/`:
+
+| File | What it is |
+| --- | --- |
+| `Image` | the shim, with the kernel payload and QCDT appended |
+| `riva.adt` | the Apple device tree the kernel will read |
+| `riva-shim-boot.img` | the Android boot image v0 to boot |
+
+Inspect what the kernel will be told, before you trust it:
+
+```sh
+python3 tools/adt.py dump shim/out/riva.adt | head -40
+```
+
+You should see four `cpu` nodes at `reg = 0x100…0x103`, `dram-base
+0x98000000`, `dram-size` 640 MiB, and `firmware-version = 'riva-shim'`.
+
+Sanity-check the packaged header:
+
+```sh
+python3 - <<'PY'
+import struct
+b = open('shim/out/riva-shim-boot.img','rb').read()
+print(b[:8], struct.unpack_from('<4I', b, 8))
+print(b[64:64+512].split(b'\0')[0].decode())
+PY
+```
+
+The kernel must load at `0x80008000` with a 2048-byte page (base `0x80000000`,
+offset `0x8000`). If your stock `boot.img` reports a different page size, pass
+it through — a mismatch is an immediate, silent bootloader failure.
+
+## 5. First boot, writing nothing
+
+```sh
+fastboot boot shim/out/riva-shim-boot.img
+```
+
+`fastboot boot` loads the image into RAM and runs it. It does not write flash,
+so a failure costs a reboot.
+
+What you should see, in order:
+
+1. On screen, shim console lines: `EMBED` or `INITRD`, `PHYS base=… size=…`,
+   `SEGS n=… end=…`, `BOOT_CPU mpidr=…`, `BOOTARG pa=… top=…`, `JUMP …`.
+2. Then XNU clears the screen and starts its own console.
+
+Those `con_hex` lines are the shim's only output. If the screen never changes,
+the shim did not run (see the failure table).
+
+## 6. The root filesystem
+
+Skip this until step 5 shows XNU's console. Without a root, the kernel boots and
+panics looking for one — that is still a successful step 5.
+
+The iOS root lives in `userdata` as one case-sensitive HFS+ image
+(`rd=emmcroot0` on the command line).
+
+```sh
+# pull the three images out of the IPSW (range requests, no full download)
+python3 tools/remotezip.py <IPSW URL> OS.dmg     work/
+python3 tools/remotezip.py <IPSW URL> SYSTEMOS.dmg work/
+python3 tools/remotezip.py <IPSW URL> APPOS.dmg  work/
+
+# build the filesystem: needs apfs-fuse, root for the mount, and room
+sudo bash tools/mkiosroot.sh work/OS.dmg work/SYSTEMOS.dmg work/APPOS.dmg ios.img 8G
+```
+
+**Size it against `/data`, not against hope.** `mkiosroot.sh` defaults to
+`16G`. A 16 GB riva has roughly 10 GiB of `userdata`, and an iOS 16 HFS+ root
+plus cryptexes will not fit in that. If `mkiosroot.sh` cannot produce an image
+smaller than your `userdata`, that is a hard stop for iOS 16 on this variant —
+see [ios12-plan.md](ios12-plan.md).
+
+Write it from recovery rather than with `fastboot flash userdata`, which needs
+the image to fit exactly:
+
+```sh
+adb push ios.img /sdcard/ios.img
+adb shell 'dd if=/sdcard/ios.img of=/dev/block/bootdevice/by-name/userdata bs=4M'
+```
+
+Then `fastboot flash boot shim/out/riva-shim-boot.img` and reboot.
+
+## 7. Getting the log when it does not boot
+
+The kernel keeps a persistent console ring (`sweetlog=1`, patch `0143`). Pull it
+from a riva TWRP:
+
+```sh
+fastboot boot twrp.img
+adb root
+tools/sweet-log-pull.sh riva-console.txt
+```
+
+On this SoC family the ring lives at the tail of `USERDATA`, so it survives a
+failed boot. `tools/gofile-upload.sh` uploads the log if you need to share it.
+
+## Failure table
+
+| Symptom | Most likely cause | Check |
+| --- | --- | --- |
+| Screen unchanged, phone reboots to MIUI | LK rejected the image: page size, base, or no matching DTB | boot.img header; QCDT entries vs `msm-id` |
+| Shim lines appear, then nothing | Shim ran; kernel did not start or died in early boot | `JUMP` line present? then pull the ring |
+| `no SWEETXNU payload` | kernel not appended, or `mkpayload` was not given a Mach-O | step 4 output; `EMBED`/`INITRD` line |
+| `segment outside physical memory` | kernel linked for a different `phys_base` | rebuild kernel; do not mix artifacts |
+| `ramdisk overlaps kernel memory` | payload too large for the 640 MiB window | kernel size vs `dram-size` |
+| Shim console, then a panic about a missing root | expected without step 6 | — |
+| Boots, but no touch | controller variant is GT911 at `0x5d`, not FT5306 at `0x38` | `SANTONI TOUCH:` probe line in the ring |
+| Boots, screen dark | panel/splash variant, or the ABL splash was not left lit | did MIUI's own boot logo ever show? |
+
+## Where the risk actually is
+
+Step 5 is cheap and reversible; steps 6 and beyond are not. The expensive
+unknown is not the kernel — it is whether an iOS 16 root fits in 10 GiB of
+`userdata` on a 2 GB device. Measure `userdata` in step 1 before investing in
+the rootfs.

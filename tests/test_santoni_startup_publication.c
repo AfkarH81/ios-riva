@@ -40,7 +40,10 @@ struct cpu_data {
 typedef struct { cpu_data_t *cpu_data_vaddr; uintptr_t cpu_data_paddr; } cpu_data_entry_t;
 static cpu_data_entry_t CpuDataEntries[8], ram_entries[8];
 static cpu_data_t live_cpus[8], ram_cpus[8];
-static struct thread startup_thread, idle_thread, ram_first_thread;
+static struct thread startup_thread, idle_thread;
+/* Read only by the santoni-specific assertion; the GENERIC_CONTROL build has
+ * no reader, and clang >= 19 reports -Wunused-but-set-global there. */
+static struct thread ram_first_thread __attribute__((unused));
 static uint64_t first_stack[32], ram_first_stack[32];
 static bool data_cleaned[8], entries_cleaned, thread_cleaned, stack_cleaned, barrier;
 static unsigned firmware_calls, self_init, current_cpu, target_cpu = 4;

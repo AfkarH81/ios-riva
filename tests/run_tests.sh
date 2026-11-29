@@ -14,42 +14,56 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-python3 tools/verify_santoni_gpu_graphics_evidence.py graphics tests/santoni_gpu_graphics_host_evidence.json
-python3 tools/verify_santoni_gpu_graphics_evidence.py pm4 tests/santoni_gpu_pm4_host_evidence.json
-python3 tools/verify_santoni_gpu_graphics_evidence.py bridge tests/santoni_gpu_graphics_bridge_host_evidence.json
-python3 tools/verify_santoni_gpu_graphics_evidence.py publish tests/santoni_gpu_graphics_publish_host_evidence.json
-python3 tools/verify_santoni_gpu_graphics_evidence.py publish-mutants tests/santoni_gpu_graphics_publish_mutants_host_evidence.json
-python3 tools/verify_santoni_gpu_raster_evidence.py ir3 tests/santoni_gpu_ir3_host_evidence.json
-python3 tools/verify_santoni_gpu_raster_evidence.py raster tests/santoni_gpu_raster_host_evidence.json
-python3 tools/verify_santoni_gpu_live_evidence.py tests/santoni_gpu_live_host_evidence.json
-python3 tools/verify_santoni_gpu_render_evidence.py tests/santoni_gpu_render_host_evidence.json
-python3 -m unittest tests.test_native_santoni_gpu_core tests.test_santoni_gpu_raster_evidence tests.test_santoni_gpu_native_vm_evidence
-python3 -m unittest tests.test_santoni_gpu_graphics_gates
-python3 -m unittest tests.test_santoni_graphics_build_policy
-python3 -m unittest tests.test_santoni_graphics_loader_build tests.test_santoni_ui_loader_binding tests.test_santoni_graphics_startup
-python3 -m unittest tests.test_santoni_gpu_dyld tests.test_santoni_gpu_dyld_audit tests.test_santoni_gpu_ui_launch
-python3 -m unittest tests.test_santoni_gpu_dyld_startup
-python3 -m unittest tests.test_santoni_graphics_library tests.test_santoni_graphics_terminal
-python3 -m unittest tests.test_santoni_graphics_mesa_oom
-python3 -m unittest tests.test_santoni_graphics_mesa_terminal
-python3 -m unittest tests.test_santoni_graphics_gles tests.test_santoni_graphics_gles_sharing
-python3 -m unittest tests.test_santoni_graphics_ui_context tests.test_santoni_graphics_ui_groups
-python3 -m unittest tests.test_santoni_graphics_ui_backend tests.test_santoni_graphics_ui_backend_groups
-python3 -m unittest tests.test_santoni_graphics_dispatch tests.test_santoni_graphics_ui_dispatch tests.test_santoni_graphics_ui_dispatch_shared tests.test_santoni_graphics_ui_shader
-python3 -m unittest tests.test_santoni_graphics_eagl tests.test_santoni_graphics_eagl_groups
-python3 -m unittest tests.test_santoni_graphics_capture tests.test_santoni_graphics_capture_inspect tests.test_santoni_graphics_capture_ui
+# --- A505 graphics contracts -------------------------------------------------
+# This chain targets Adreno 505 (santoni) and these host contracts assume the
+# macOS runtime (glibc redeclares the dlopen/getuid fixtures). riva carries an
+# Adreno 308, ships with the GPU path disabled, and builds on Linux, so the
+# whole block is opt-out there. macOS CI still runs it unconditionally.
+if [ "${SWEET_SKIP_GRAPHICS_TESTS:-0}" = 1 ]; then
+	echo "== A505 graphics contracts: SKIPPED (SWEET_SKIP_GRAPHICS_TESTS=1) =="
+	echo "   not part of the riva bring-up; covered by the macOS CI job"
+else
+	python3 tools/verify_santoni_gpu_graphics_evidence.py graphics tests/santoni_gpu_graphics_host_evidence.json
+	python3 tools/verify_santoni_gpu_graphics_evidence.py pm4 tests/santoni_gpu_pm4_host_evidence.json
+	python3 tools/verify_santoni_gpu_graphics_evidence.py bridge tests/santoni_gpu_graphics_bridge_host_evidence.json
+	python3 tools/verify_santoni_gpu_graphics_evidence.py publish tests/santoni_gpu_graphics_publish_host_evidence.json
+	python3 tools/verify_santoni_gpu_graphics_evidence.py publish-mutants tests/santoni_gpu_graphics_publish_mutants_host_evidence.json
+	python3 tools/verify_santoni_gpu_raster_evidence.py ir3 tests/santoni_gpu_ir3_host_evidence.json
+	python3 tools/verify_santoni_gpu_raster_evidence.py raster tests/santoni_gpu_raster_host_evidence.json
+	python3 tools/verify_santoni_gpu_live_evidence.py tests/santoni_gpu_live_host_evidence.json
+	python3 tools/verify_santoni_gpu_render_evidence.py tests/santoni_gpu_render_host_evidence.json
+	python3 -m unittest tests.test_native_santoni_gpu_core tests.test_santoni_gpu_raster_evidence tests.test_santoni_gpu_native_vm_evidence
+	python3 -m unittest tests.test_santoni_gpu_graphics_gates
+	python3 -m unittest tests.test_santoni_graphics_build_policy
+	python3 -m unittest tests.test_santoni_graphics_loader_build tests.test_santoni_ui_loader_binding tests.test_santoni_graphics_startup
+	python3 -m unittest tests.test_santoni_gpu_dyld tests.test_santoni_gpu_dyld_audit tests.test_santoni_gpu_ui_launch
+	python3 -m unittest tests.test_santoni_gpu_dyld_startup
+	python3 -m unittest tests.test_santoni_graphics_library tests.test_santoni_graphics_terminal
+	python3 -m unittest tests.test_santoni_graphics_mesa_oom
+	python3 -m unittest tests.test_santoni_graphics_mesa_terminal
+	python3 -m unittest tests.test_santoni_graphics_gles tests.test_santoni_graphics_gles_sharing
+	python3 -m unittest tests.test_santoni_graphics_ui_context tests.test_santoni_graphics_ui_groups
+	python3 -m unittest tests.test_santoni_graphics_ui_backend tests.test_santoni_graphics_ui_backend_groups
+	python3 -m unittest tests.test_santoni_graphics_dispatch tests.test_santoni_graphics_ui_dispatch tests.test_santoni_graphics_ui_dispatch_shared tests.test_santoni_graphics_ui_shader
+	python3 -m unittest tests.test_santoni_graphics_eagl tests.test_santoni_graphics_eagl_groups
+	python3 -m unittest tests.test_santoni_graphics_capture tests.test_santoni_graphics_capture_inspect tests.test_santoni_graphics_capture_ui
 
-python3 tools/verify_santoni_gpu_ui_evidence.py tests/santoni_gpu_ui_host_evidence.json
-python3 -m unittest tests.test_santoni_gpu_ui_gates
-python3 -m unittest tests.test_santoni_gpu_ui_binary
-python3 -m unittest tests.test_santoni_gpu_render_audit
-python3 -m unittest tests.test_santoni_gpu_session_composition tests.test_santoni_gpu_exclusion_scopes tests.test_santoni_gpu_session_entry_replay
+	python3 tools/verify_santoni_gpu_ui_evidence.py tests/santoni_gpu_ui_host_evidence.json
+	python3 -m unittest tests.test_santoni_gpu_ui_gates
+	python3 -m unittest tests.test_santoni_gpu_ui_binary
+	python3 -m unittest tests.test_santoni_gpu_render_audit
+	python3 -m unittest tests.test_santoni_gpu_session_composition tests.test_santoni_gpu_exclusion_scopes tests.test_santoni_gpu_session_entry_replay
 
-python3 -m unittest tests.test_santoni_gpu_live
-python3 -m unittest tests.test_santoni_gpu_render
+	python3 -m unittest tests.test_santoni_gpu_live
+	python3 -m unittest tests.test_santoni_gpu_render
 
-python3 -m unittest tests.test_santoni_gpu_readiness
-python3 tools/verify_santoni_gpu_readiness_evidence.py tests/santoni_gpu_readiness_host_evidence.json
+	python3 -m unittest tests.test_santoni_gpu_readiness
+	python3 tools/verify_santoni_gpu_readiness_evidence.py tests/santoni_gpu_readiness_host_evidence.json
+fi
+
+# Device-tree contracts: every per-board number in tools/mkadt.py is checked
+# against the vendor/mainline DTS it came from, for all supported targets.
+python3 -m unittest tests.test_riva_adt
 
 echo "== rootfs: extension setup and preserved migration state =="
 python3 -m unittest tests.test_sweet_root_tweaks

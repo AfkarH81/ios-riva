@@ -8,7 +8,14 @@
 #include "console.h"
 #include "loader.h"
 
-char _end[4096] __attribute__((aligned(4096)));
+/*
+ * Stands in for the end of the shim image. loader_boot() probes the 4 KiB page
+ * after it for an embedded payload (on the device build.sh appends the payload
+ * there, and that region is DRAM). Two pages: the probe lands in mapped,
+ * zeroed BSS instead of past a static array, so this test exercises the
+ * /chosen fallback. The name must not be `_end`: ELF reserves that symbol.
+ */
+char shim_image_end[8192] __attribute__((aligned(4096)));
 volatile uint8_t *con_fb = NULL;
 
 void con_clear(uint32_t bg) { (void)bg; }

@@ -1,7 +1,31 @@
-# ios-santoni
+# ios-riva
 
-Experimental iOS 16 / XNU 8796 bring-up for the Xiaomi Redmi 4X (`santoni`),
-Qualcomm MSM8937 and Adreno 505.
+Experimental iOS 16 / XNU 8796 bring-up for the Xiaomi Redmi 5A (`riva`),
+Qualcomm MSM8917 and Adreno 308 — a port of
+[ios-santoni](https://github.com/console-ramoops/ios-santoni).
+
+| Document | Contents |
+| --- | --- |
+| [riva port report](docs/riva-port.md) | what differs from santoni, what was changed, what is verified |
+| [running it on riva](docs/riva-flash.md) | backup, QCDT extraction, boot image, first boot, logs |
+| [iOS 12 plan](docs/ios12-plan.md) | why iOS 12 is a separate kernel chain, and what it costs |
+
+> **Status: the device layer is ported and host-verified; nothing has been
+> booted on riva yet.** Build the kernel with
+> `.github/workflows/xnu.yml` (macOS) and the boot image with
+> `.github/workflows/riva-image.yml` (Linux).
+
+MSM8917 is the same die family as MSM8937, and riva's GIC, TLMM, eMMC
+controller, ABL splash framebuffer, PM8937 key wiring and touch bus are
+bit-identical to santoni's. The port is the 4-core single-cluster topology, the
+per-board ADT and boot-image packaging, and an older FocalTech touch
+generation that the existing driver already auto-detects. See the
+[port report](docs/riva-port.md) for the address-by-address comparison.
+
+The text below describes the inherited santoni bring-up, whose device-driver
+family name (`santoni_*`) is kept throughout this tree.
+
+## Inherited santoni status
 
 The device boots the iOS interface with CPU display rendering, touch and
 physical buttons. Development now includes an A505 submission path, owned GPU

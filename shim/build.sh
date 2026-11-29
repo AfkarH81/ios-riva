@@ -1,6 +1,22 @@
 #!/usr/bin/env bash
-# Build the freestanding shim and wrap it in an Android boot.img v0 for MSM8937 (santoni).
+# Build the freestanding shim and wrap it in an Android boot.img v0.
+#
+# DEVICE selects the target of the MSM8937-family boards this tree supports:
+#   santoni  Redmi 4X,   MSM8937, 8x A53, Adreno 505
+#   riva     Redmi 5A,   MSM8917, 4x A53, Adreno 308   (default on this branch)
+#
+#   DEVICE=riva shim/build.sh            # shim + empty ramdisk diagnostics
+#   DEVICE=riva shim/build.sh kernel.macho   # paid load of a built XNU
 set -euo pipefail
+set -euo pipefail
+
+DEVICE="${DEVICE:-riva}"
+case "$DEVICE" in
+santoni) CPUS=8 ;;
+riva)    CPUS=4 ;;
+*) echo "error: unknown DEVICE=$DEVICE (want santoni or riva)" >&2; exit 1 ;;
+esac
+export SWEET_ADT_DEVICE="$DEVICE"
 
 PAYLOAD="${1:-}"
 [ -n "$PAYLOAD" ] && [ -f "$PAYLOAD" ] && PAYLOAD="$(realpath "$PAYLOAD")"
@@ -46,13 +62,21 @@ python3 ../tools/mkinit.py out/santoni-init.o out/init.macho
 RAMDISK="out/ramdisk.bin"
 # Use one command line for the payload and Android wrapper. Physical touch
 # replaces automatic input; keep disk diagnostics without drawing over the UI.
-CMDLINE="debug=0x14e serial=3 disable_kprintf_output=0 sweetfb_native=1 sweetfb_noconsole=1 sweetfb_hz=30 sweetlog=1 sweetfb_stayon=1 sweethidtest=0 santoni_varfix=1 cpus=8 sweetcpufreq=0 sweetbattery=0 rd=emmcroot0 emmcrw=1 rootrw=1 unentitled_ios_sim_launch=1 launchd_unsecure_cache=1 wdt=-1 wdt_test=no_user_checkin ignition_level=1 -v keepsyms=1 santoni"
+# santoni_varfix/santonirpm/santoniperf are the inherited driver-family
+# switches (the driver C files keep the santoni_ prefix on every board of this
+# family), not a board check. Only CPUS and the trailing board label are
+# target-specific here.
+CMDLINE="debug=0x14e serial=3 disable_kprintf_output=0 sweetfb_native=1 sweetfb_noconsole=1 sweetfb_hz=30 sweetlog=1 sweetfb_stayon=1 sweethidtest=0 santoni_varfix=1 cpus=$CPUS sweetcpufreq=0 sweetbattery=0 rd=emmcroot0 emmcrw=1 rootrw=1 unentitled_ios_sim_launch=1 launchd_unsecure_cache=1 wdt=-1 wdt_test=no_user_checkin ignition_level=1 -v keepsyms=1 $DEVICE"
+# Always materialise the ADT. mkpayload needs it, and it is also the only way to
+# see exactly what the kernel will be told without a running device:
+#   python3 ../tools/adt.py dump "out/$DEVICE.adt"
+python3 ../tools/mkadt.py "out/$DEVICE.adt" --native --device "$DEVICE"
+
 if [ -n "$PAYLOAD" ]; then
 	magic=$(python3 -c "import sys; f=open(sys.argv[1],'rb'); b=f.read(4); print(b.hex())" "$PAYLOAD" 2>/dev/null || true)
 	if [ "$magic" = "cffaedfe" ] || [ "$magic" = "feedfacf" ]; then
-		echo "Detected raw Mach-O kernel ($PAYLOAD). Generating ADT and packing with mkpayload.py..."
-		python3 ../tools/mkadt.py out/santoni.adt --native
-		python3 ../tools/mkpayload.py "$PAYLOAD" out/santoni.adt out/payload.bin --cmdline "$CMDLINE" --ramdisk out/init.macho
+		echo "Detected raw Mach-O kernel ($PAYLOAD). Packing with mkpayload.py..."
+		python3 ../tools/mkpayload.py "$PAYLOAD" "out/$DEVICE.adt" out/payload.bin --cmdline "$CMDLINE" --ramdisk out/init.macho
 		RAMDISK="out/payload.bin"
 	else
 		RAMDISK="$PAYLOAD"
@@ -65,17 +89,23 @@ else
 	fi
 fi
 
-# Append Santoni Qualcomm device tree table (29 DTBs including msm8940-xiaomi-santoni)
-# so Qualcomm LK finds the DTB at kernel_addr + image_size
-if [ -f ../resources/santoni_appended_dtbs.bin ]; then
-	cat ../resources/santoni_appended_dtbs.bin >> out/Image
+# Append the Qualcomm device tree table (QCDT) so LK finds a matching DTB at
+# kernel_addr + image_size. Extract it from the *stock* boot.img of the target;
+# see docs/riva-flash.md. Without it LK has no DTB for the board and the
+# bootloader will not hand the shim a /chosen node.
+DTBS="../resources/${DEVICE}_appended_dtbs.bin"
+if [ -f "$DTBS" ]; then
+	cat "$DTBS" >> out/Image
+else
+	echo "warning: $DTBS missing: LK will have no DTB for $DEVICE" >&2
+	echo "         (boot.img is still built; extract the table from stock first)" >&2
 fi
 
 # Packaging: wrap in boot.img v0 using tools/mkbootimg.py
 python3 ../tools/mkbootimg.py \
 	--kernel out/Image \
 	--ramdisk "$RAMDISK" \
-	--output out/shim-boot.img \
+	--output "out/$DEVICE-shim-boot.img" \
 	--base 0x80000000 \
 	--pagesize 2048 \
 	--header_version 0 \
@@ -88,11 +118,18 @@ $HOST_CC -O2 -Wall -I. -o out/host_test console.c host_test.c && ./out/host_test
 $HOST_CC -O2 -Wall -I. -o out/gic_test gic_test.c && ./out/gic_test
 
 # Host unit test for Mach-O segment unroller and boot_args
-$HOST_CC -O2 -Wall -I. -o out/loader_test loader_test.c loader.c && ./out/loader_test
+# The host test supplies its own image-end symbol: ELF reserves `_end`.
+$HOST_CC -O2 -Wall -I. -DSHIM_IMAGE_END_SYMBOL=shim_image_end \
+	-o out/loader_test loader_test.c loader.c && ./out/loader_test
 
 # Phase 4 storage: SDHCI register mock, hardened GPT (CRC32 + SYSTEM log
 # fence) and console log ring, plus unified-diff structure of xnu/patches.
 # Fails the build if any of them regress or a Santoni patch is malformed.
+# riva ships Adreno 308 and the GPU path disabled: the A505 graphics contracts
+# do not describe this board (and assume a macOS host). Everything else runs.
+if [ "$DEVICE" = riva ]; then
+	export SWEET_SKIP_GRAPHICS_TESTS=1
+fi
 HOST_CC="$HOST_CC" OUT_DIR="$PWD/out" bash ../tests/run_tests.sh
 
-ls -l out/Image out/shim-boot.img
+ls -l out/Image "out/$DEVICE.adt" "out/$DEVICE-shim-boot.img"
