@@ -25,6 +25,7 @@ import sys
 
 QCDT_MAGIC = b'QCDT'
 BOOT_MAGIC = b'ANDROID!'
+FDT_MAGIC = b'\xd0\x0d\xfe\xed'
 
 
 def boot_header(blob):
@@ -109,6 +110,56 @@ def find_tables(kernel):
         return
 
 
+def raw_dtb_run(kernel):
+    """Return (offset, count) for bare FDTs that tile up to the kernel end.
+
+    MIUI appends Qualcomm's whole reference board set behind the compressed
+    Image with no lookup table at all (riva: 85 blobs, 18 MiB of a 28 MiB kernel
+    field). Each blob has to end exactly where the next begins, which is what
+    distinguishes this layout from FDT magic that merely occurs inside
+    compressed data.
+    """
+    end, count, start = len(kernel), 0, None
+    while True:
+        at = kernel.rfind(FDT_MAGIC, 0, end)
+        if at < 0:
+            break
+        size = struct.unpack_from('>I', kernel, at + 4)[0]
+        if size != end - at:
+            break
+        start, count, end = at, count + 1, at
+    return start, count
+
+
+def root_boards(fdt, limit=4):
+    """Root-node 'compatible' strings of one bare FDT, best effort."""
+    off_struct, off_strings = struct.unpack_from('>II', fdt, 8)
+
+    def name_at(o):
+        return fdt[o:fdt.index(b'\0', o)].decode('latin-1')
+
+    p, depth = off_struct, 0
+    while p < len(fdt):
+        tok = struct.unpack_from('>I', fdt, p)[0]
+        if tok == 1:
+            depth += 1
+            p = (fdt.index(b'\0', p + 4) + 1 + 3) & ~3
+        elif tok == 2:
+            depth -= 1
+            p += 4
+        elif tok == 3:
+            plen, nameoff = struct.unpack_from('>II', fdt, p + 4)
+            if depth == 1 and name_at(off_strings + nameoff) == 'compatible':
+                raw = fdt[p + 12:p + 12 + plen]
+                return [s.decode('latin-1') for s in raw.split(b'\0') if s][:limit]
+            p += 12 + ((plen + 3) & ~3)
+        elif tok == 4:
+            p += 4
+        else:
+            break
+    return []
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('boot_img')
@@ -131,9 +182,20 @@ def main():
 
     found = list(find_tables(kernel))
     if not found:
-        raise SystemExit('no QCDT table in the kernel field: either this board '
-                         'ships its DTBs in a separate dtbo partition, or the '
-                         'boot image is not the stock one')
+        start, count = raw_dtb_run(kernel)
+        if count:
+            total = len(kernel) - start
+            size = struct.unpack_from('>I', kernel, start + 4)[0]
+            boards = root_boards(kernel[start:start + size])
+            raise SystemExit(
+                'no QCDT table in the kernel field: this board appends bare FDTs '
+                'behind the kernel instead\n'
+                f'  {count} FDTs, {total} bytes, at kernel+{start:#x}, no lookup table\n'
+                f'  first board(s): {", ".join(boards) or "?"}\n'
+                '  Nothing here is appendable: on this board the shim image carries\n'
+                '  no DTB table at all (see docs/riva-flash.md step 2).')
+        raise SystemExit('no QCDT table and no appended FDTs in the kernel field: '
+                         'this does not look like a stock Qualcomm boot image')
     if len(found) > 1:
         raise SystemExit(f'ambiguous: {len(found)} QCDT tables found')
     at, table = found[0]

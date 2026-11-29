@@ -44,25 +44,45 @@ fastboot flash boot stock-boot.img
 Note the `userdata` size printed above. You need it in step 6, and it is the
 number that decides whether an iOS root fits at all.
 
-## 2. Extract the device-tree table from the stock boot image
+## 2. Device trees: riva's stock image has no QCDT table
 
-LK does not find DTBs in a filesystem: it looks for a table appended to the
-kernel image at `kernel_addr + image_size`. Replace the kernel and that table
-is gone, so the bootloader hands the shim no DTB and nothing works. Take the
-board's own table out of the stock image:
+On santoni, LK finds its DTB through a QCDT table appended at
+`kernel_addr + image_size`, so replacing the kernel destroys it and the shim
+appends the stock table back. **riva is not built that way.** Measured on the
+MIUI fastboot ROM's `boot.img` (30,555,466 bytes, October 2018):
+
+| Region | Range | Content |
+| --- | --- | --- |
+| kernel field | `0x800` .. `0x1ada0d1` (28 MiB) | a gzip'd `Image` up to `0x905ebd`, then **85 raw FDTs** back to back |
+| ramdisk | `0x1ada800` .. `0x1d23626` | MIUI gzip cpio (`ro.miui.has_cust_partition=true`) |
+
+There is no `QCDT` magic anywhere in the file, and no `dt_table` header either.
+The 85 blobs are Qualcomm's **reference** boards — `qcom,msm8917-cdp`,
+`-mtp`, `-qrd-sku5`, `-rumi`, `msm8937-pmi8937-qrd-sku2`, `apq8053`,
+`msmcobalt`, … — and no `xiaomi,riva` entry appears anywhere in the image (the
+773 hits for `riva` are WCNSS/BT node names such as `apps-riva-bt-acl`). MIUI
+ships the BSP kernel and lets LK pick a reference DTB at boot.
+
+So there is nothing to extract and nothing to append:
 
 ```sh
-python3 tools/extract_qcdt.py /path/to/images/boot.img \
-        resources/riva_appended_dtbs.bin --info
+python3 tools/extract_qcdt.py /path/to/images/boot.img --info   # explains this
 ```
 
-Expect several entries and a `d00dfeed` magic on each. Then run it again
-without `--info` to write the file. `shim/build.sh` appends it automatically
-and warns if it is missing.
+`shim/build.sh` will print `resources/riva_appended_dtbs.bin missing`. On riva
+that warning is expected — the file does not exist on this board — and does
+not affect the boot image.
 
-> Some boards keep their DTBs in a separate `dtbo` partition instead. If the
-> tool reports no table, stop and say so rather than borrowing santoni's — the
-> addresses in it are for different silicon.
+What this costs: the shim learns the ramdisk location from `/chosen` in
+whatever DTB LK hands over. If LK hands over nothing usable, the shim prints
+`no initrd in /chosen` on screen after its `EMBED`/`INITRD` lines and stops —
+a readable failure, not a brick. The fallback then is to scan the header's own
+`ramdisk_addr` (`0x81000000`).
+
+> Do not borrow santoni's table: its addresses are for the same SoC family but
+> a different board. If a `dtbo` partition exists on your unit (check
+> `ls /dev/block/bootdevice/by-name/` from TWRP), the board overlay lives there
+> and it still does not change what this image appends.
 
 ## 3. Get a kernel
 

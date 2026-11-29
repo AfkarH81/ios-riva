@@ -64,6 +64,8 @@ fi
 # Device-tree contracts: every per-board number in tools/mkadt.py is checked
 # against the vendor/mainline DTS it came from, for all supported targets.
 python3 -m unittest tests.test_riva_adt
+# The stock-image DTB reader: QCDT (santoni) and bare reference FDTs (riva).
+python3 -m unittest tests.test_extract_qcdt
 
 echo "== rootfs: extension setup and preserved migration state =="
 python3 -m unittest tests.test_sweet_root_tweaks
