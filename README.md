@@ -11,9 +11,9 @@ Qualcomm MSM8917 and Adreno 308 — a port of
 | [boot status](docs/riva-boot-status.md) | what the real riva boots have reached and what stalled |
 | [iOS 12 plan](docs/ios12-plan.md) | why iOS 12 is a separate kernel chain, and what it costs |
 
-> **Status: XNU boots on riva hardware. All four CPUs come up and
-> `bsd_init`/`bsd_autoconf` is reached; the eMMC root and iOS userland are not
-> installed or booted yet.** Build the kernel with
+> **Status: XNU boots on riva hardware. All four CPUs come up, `bsd_init`
+> reaches root setup, and the kernel loops at `vfs_mountroot` because the
+> HFS+ root and iOS userland are not installed yet.** Build the kernel with
 > `.github/workflows/xnu.yml` (macOS) and the boot image with
 > `.github/workflows/riva-image.yml` (Linux).
 

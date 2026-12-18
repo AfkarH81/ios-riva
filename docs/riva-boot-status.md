@@ -161,11 +161,32 @@ commit message contains `[publish-kernel]`.
 ## 7. State to resume from (2026-12-18)
 
 * Boots remain RAM-only (`fastboot boot`); no flash has been written.
-* The kernel reaches `bsd_autoconf`/`kminit`. The next visible message should
-  come from the GPT/eMMC driver. No iOS root filesystem is installed yet, so a
-  root-mount failure is expected once storage is reached.
+* The `DEBUG_BSDINIT` kernel reaches eMMC/root setup and loops between
+  `bsd_init: calling setconf` and `bsd_init: vfs_mountroot`. That is the
+  root-mount retry loop: no valid HFS+ root is installed on `userdata` yet.
 * The 16 GiB / 9.87 GiB `userdata` limit still applies to the rootfs plan.
-* The IPSW in the other workspace is
-  `iPhone_4.0_64bit_12.5.8_16H88_Restore.ipsw`: iOS 12.5.8, not an iPhone X
-  (D22AP) iOS 16 image and not the iPhone X 12.4.1 image the iOS 12 plan
-  calls for. Check its device list before using it for userland.
+* The correct iPhone X iOS 12.4.1 IPSW is now in the main workspace
+  (`iPhone10,3,iPhone10,6_12.4.1_16G102_Restore.ipsw`; iPhone10,3/10,6,
+  build 16G102, with `DeviceTree.d22ap.im4p`). It is not a userland for the
+  XNU 8796/iOS 16 kernel; that needs the iOS 12/XNU 4903 chain. The iOS 16
+  userland still needs iPhone X 16.7.16 (20H392). The old iPhone 5s 12.5.8
+  IPSW in the other workspace is not useful for this port.
+
+## 8. Root-mount gate and mockfs checkpoint (2026-12-18)
+
+With `DEBUG_BSDINIT=1` the console moved past `kminit` and showed
+`bsd_init: calling setconf` and `bsd_init: vfs_mountroot` repeating. That is
+the root-mount retry loop, not a hang; the kernel is alive and has no valid
+HFS+ root to mount yet.
+
+Prepared boot images:
+
+| Image | Purpose |
+| --- | --- |
+| `shim/out/riva-shim-bsdinit.img` | debug kernel, eMMC root (`rd=emmcroot0`) |
+| `shim/out/riva-shim-mockfs.img` | debug kernel, built-in mockfs static init (`rd=md0`) |
+
+The mockfs image tests exec/devfs/console without an iOS rootfs. The host
+currently lacks `apfs-fuse`, `mkfs.hfsplus` and `fsck.hfsplus`, and sudo asks
+for a password, so building an HFS+ root image here needs those tools or a
+prebuilt image.
