@@ -1,7 +1,7 @@
 # riva port report — Redmi 5A (MSM8917) on the Sweet XNU chain
 
 ```
-status:  device layer ported; host-verified; NOT booted on hardware
+status:  device layer ported; boots on hardware through bsd_autoconf; rootfs not yet
 branch:  riva
 base:    531aeac (ios-santoni, santoni branch)
 target:  Xiaomi Redmi 5A, 2 GB / 16 GB (riva), MSM8917, Adreno 308
@@ -135,3 +135,10 @@ kernel tree is still worth having for three things mainline cannot answer:
   its firmware version;
 - the `qcom,board-id` / `msm-id` values, needed if the QCDT table has to be
   *rebuilt* rather than extracted.
+
+## Hardware status
+
+The first hardware boots are recorded in
+[riva-boot-status.md](riva-boot-status.md).  At this point all four CPUs start
+and XNU reaches `bsd_autoconf`; the eMMC root and iPhone X userland are not
+installed yet.

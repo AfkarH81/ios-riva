@@ -81,6 +81,10 @@ writing. No panic text appeared anywhere.
 
 ## 3. Where it stops
 
+> **Correction (see §6):** the startup trace later showed this was not a
+> startup-table stall. XNU reached `PE_lockdown_iokit`; the missing SweetCPU
+> match left `kperf_init_early()` waiting in `ml_wait_max_cpus()`.
+
 `SWEET pthread` is emitted by `STARTUP(EARLY_BOOT, STARTUP_RANK_SECOND, …)` in
 patch `0019`, so the stall is inside XNU's early startup table: before
 `bsd_init`, before IOKit, and before any driver (`SWEET CPU: boot CPU …
@@ -117,6 +121,8 @@ Fastboot (`product: riva`, `kernel: lk`, `secure: yes`) and a TWRP root shell:
 
 ## 5. State to resume from
 
+> Superseded by §6–§7.
+
 * MIUI stopped booting after the session's many hard resets and one flashed
   stock boot/recovery pair; `userdata` is the likely casualty. That partition
   is going to be replaced by the iOS rootfs anyway, but a wipe loses the
@@ -125,3 +131,41 @@ Fastboot (`product: riva`, `kernel: lk`, `secure: yes`) and a TWRP root shell:
   every boot was `fastboot boot` (RAM only).
 * `shim/out/riva-shim-trace.img` (35,659,776 B) is ready and needs one boot to
   say which startup entry hangs.
+
+## 6. Second hardware session: the startup stall was the missing CPU match
+
+The trace boot (`incoming/1.jpg`) with `startup_debug=1` showed the whole
+startup table through subsystem 16 and `kernel_startup_initialize_upto:
+reached phase -1`, followed by the bootstrap markers through
+`PE_lockdown_iokit`. The lines below that point were older console content:
+the early console is an 80-row ring (720x1280, 8x16 cells) that wraps to the
+top and never scrolls. The newest line was `PE_lockdown_iokit`; the earlier
+`SWEET pthread` conclusion was wrong.
+
+The first silent stall was `kperf_init_early()` waiting in
+`ml_wait_max_cpus()`. The SweetCPU IOKit personality matched only
+`qcom,kryo470` (MSM8937), while riva's CPU nodes use `qcom,kryo250`
+(MSM8917). No CPU driver attached, so no processors were registered.
+`0231-riva-sweetcpu-match.patch` adds the MSM8917 match.
+
+With the match corrected, all four CPUs came up (`SWEET CPU: cpu=1..3 PSCI
+CPU_ON rc=0`, `arm_cpu_init(): cpu 1..3 online`), XNU passed `bsd_init` and
+the skywalk self-tests, and printed `bsd_autoconf: calling kminit`
+(`incoming/2.jpg`). There is no console output between `kminit` and the eMMC
+probe at `setconf`, so the next silent stage is not identified yet.
+`0232-riva-debug-bsdinit.patch` enables the existing `bsd_init_kprintf`
+markers (`bsd_init: calling ...`) to name that stage on the next CI kernel.
+The workflow publishes the built kernel to the `riva-kernel` branch when the
+commit message contains `[publish-kernel]`.
+
+## 7. State to resume from (2026-12-18)
+
+* Boots remain RAM-only (`fastboot boot`); no flash has been written.
+* The kernel reaches `bsd_autoconf`/`kminit`. The next visible message should
+  come from the GPT/eMMC driver. No iOS root filesystem is installed yet, so a
+  root-mount failure is expected once storage is reached.
+* The 16 GiB / 9.87 GiB `userdata` limit still applies to the rootfs plan.
+* The IPSW in the other workspace is
+  `iPhone_4.0_64bit_12.5.8_16H88_Restore.ipsw`: iOS 12.5.8, not an iPhone X
+  (D22AP) iOS 16 image and not the iPhone X 12.4.1 image the iOS 12 plan
+  calls for. Check its device list before using it for userland.

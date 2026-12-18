@@ -1,0 +1,26 @@
+Subject: [PATCH 0231] riva: match the MSM8917 CPU node in SweetCPU
+
+The inherited SweetCPU personality only matched qcom,kryo470 (the MSM8937
+core name). riva describes its four A53 cores as qcom,kryo250, so no CPU
+driver attached, no processors were registered, and kperf_init_early()
+waited forever in ml_wait_max_cpus() before bsd_init.
+
+Add the MSM8917 CPU match next to the existing MSM8937 one. SweetCPU::start
+already validates the logical id and MPIDR against the parsed topology, so
+each board still accepts only its own ADT CPU nodes.
+
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -48,6 +48,12 @@
+     "     'IOProbeScore'    = 10000:32;"
+     "   },"
+     "   {"
++    "     'IOClass'         = SweetCPU;"
++    "     'IOProviderClass' = IOPlatformDevice;"
++    "     'IONameMatch'     = 'qcom,kryo250';"
++    "     'IOProbeScore'    = 10000:32;"
++    "   },"
++    "   {"
+     "     'IOClass'         = AppleKeyStore;"
+     "     'IOProviderClass' = IOResources;"
+     "     'IOMatchCategory' = AppleKeyStore;"

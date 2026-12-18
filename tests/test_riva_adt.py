@@ -12,7 +12,9 @@ Sources for the riva values:
   arch/arm64/boot/dts/qcom/msm8917-xiaomi-wingtech.dtsi
       (framebuffer_mem 0x90001000 720x1280x3, gpio-keys 91, i2c3 touch)
 """
+import glob
 import os
+import re
 import struct
 import sys
 import unittest
@@ -171,6 +173,31 @@ class SantoniUnchanged(unittest.TestCase):
         compat = cstrs(tree('santoni').prop('compatible'))
         self.assertIn('xiaomi,santoni', compat)
         self.assertIn('qcom,msm8937', compat)
+
+
+class CpuDriverMatch(unittest.TestCase):
+    """A CPU node can only get a driver if its compatible is in the KCT."""
+
+    @staticmethod
+    def sweetcpu_names():
+        names = set()
+        for path in glob.glob(os.path.join(ROOT, 'xnu/patches/*.patch')):
+            text = open(path, encoding='utf-8', errors='replace').read()
+            for match in re.finditer(
+                    r"'IOClass'\s*=\s*SweetCPU;.*?"
+                    r"'IONameMatch'\s*=\s*'([^']+)'", text, re.S):
+                names.add(match.group(1))
+        return names
+
+    def test_every_board_matches_a_cpu_personality(self):
+        names = self.sweetcpu_names()
+        self.assertIn('qcom,kryo470', names)
+        self.assertIn('qcom,kryo250', names)
+        for device in mkadt.DEVICES:
+            with self.subTest(device=device):
+                cpu = child(tree(device), 'cpus').children[0]
+                self.assertTrue(set(cstrs(cpu.prop('compatible'))) & names,
+                                f'{device}: no SweetCPU match in KCT')
 
 
 class DeviceSelection(unittest.TestCase):

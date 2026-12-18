@@ -8,10 +8,12 @@ Qualcomm MSM8917 and Adreno 308 — a port of
 | --- | --- |
 | [riva port report](docs/riva-port.md) | what differs from santoni, what was changed, what is verified |
 | [running it on riva](docs/riva-flash.md) | backup, QCDT extraction, boot image, first boot, logs |
+| [boot status](docs/riva-boot-status.md) | what the real riva boots have reached and what stalled |
 | [iOS 12 plan](docs/ios12-plan.md) | why iOS 12 is a separate kernel chain, and what it costs |
 
-> **Status: the device layer is ported and host-verified; nothing has been
-> booted on riva yet.** Build the kernel with
+> **Status: XNU boots on riva hardware. All four CPUs come up and
+> `bsd_init`/`bsd_autoconf` is reached; the eMMC root and iOS userland are not
+> installed or booted yet.** Build the kernel with
 > `.github/workflows/xnu.yml` (macOS) and the boot image with
 > `.github/workflows/riva-image.yml` (Linux).
 

@@ -54,6 +54,8 @@ env:
 
 jobs:
   build:
+    permissions:
+      contents: write
     if: ${{ inputs.userspace_only != 'true' && inputs.userspace_only != 'mesa' && inputs.userspace_only != 'gles' && inputs.userspace_only != 'capture' }}
     # Xcode 16.0's explicit older iig target preserves the XNU 8796 IORPC ABI.
     # macos-14 is unavailable and retiring; pin the tested toolchain.
@@ -261,6 +263,41 @@ jobs:
           path: boot-kernel/
           if-no-files-found: error
           retention-days: 7
+
+      - name: Publish boot kernel to the riva-kernel branch
+        if: success() && github.ref == 'refs/heads/riva' && contains(github.event.head_commit.message, '[publish-kernel]')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/riva-kernel-publish"
+          rm -rf "$work"
+          mkdir -p "$work"
+          cd "$work"
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -b riva-kernel
+          cp "$GITHUB_WORKSPACE"/boot-kernel/kernel.* .
+          git add .
+          git commit -q -m "riva kernel ${GITHUB_SHA} (run ${GITHUB_RUN_ID})"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/riva-kernel
+
+      - name: Set riva as the default branch (best effort)
+        if: success() && github.ref == 'refs/heads/riva' && contains(github.event.head_commit.message, '[set-default-riva]')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          code=$(curl -sS -o /tmp/default-branch.json -w '%{http_code}' -X PATCH \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -d '{"default_branch":"riva"}' \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}")
+          echo "default-branch API HTTP $code"
+          cat /tmp/default-branch.json
+          test "$code" = "200"
 
       # outcome retains the original failure despite continue-on-error. Each
       # fallback is independent, including after another fallback has failed.

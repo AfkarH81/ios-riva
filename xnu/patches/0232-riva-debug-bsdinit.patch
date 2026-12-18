@@ -1,0 +1,20 @@
+Subject: [PATCH 0232] riva: enable bsd_init stage messages for bring-up
+
+The riva boot reaches bsd_autoconf and kminit, then the next visible line
+is the eMMC probe. DEBUG_BSDINIT=1 prints the "bsd_init: calling ..."
+markers that name the next stage, so the first silent hang after kminit
+can be located in one hardware boot.
+
+Diagnostic only: this adds console lines, no behaviour change.
+
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -490,7 +490,7 @@
+ 	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
+ #endif
+ 
+-#define DEBUG_BSDINIT 0
++#define DEBUG_BSDINIT 1
+ 
+ #if DEBUG_BSDINIT
+ #define bsd_init_kprintf(x, ...) kprintf("bsd_init: " x, ## __VA_ARGS__)
