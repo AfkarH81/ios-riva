@@ -1,9 +1,18 @@
 # Phase 2 — iOS 12 on riva
 
 ```
-status:  plan only; no code written for it
-target:  XNU 4903 (iOS 12.4) + iPhone X (D22AP) iOS 12 userland
+status:  started 2026-12-18; D22AP extracted, XNU 4903 build next
+target:  XNU 4903 (iOS 12.4.1; exact kernel xnu-4903.272.1) + iPhone X (D22AP) iOS 12.4.1 userland
 ```
+
+> **Update 2026-12-18:** the iPhone X global/GSM 12.4.1 (16G102) IPSW is
+> present. Its kernelcache reports the exact kernel `xnu-4903.272.1~1`
+> (Darwin 18.7.0, RELEASE_ARM64_T8015); the latest public Apple tag on the
+> 4903 line is `xnu-4903.270.47`, so that is the source base. The IPSW's
+> `DeviceTree.d22ap.im4p` has been extracted. Its root DMG
+> (`048-77461-095.dmg`) currently has a 636,771,914-byte zero-filled hole and
+> fails its SHA-256; it needs a range repair or a fresh copy before a root
+> image can be built.
 
 Phase 1 (this branch) is iOS **16** / XNU **8796**. "iOS 12" is not a setting on
 that tree: it is a different kernel source and a different userland. This file
@@ -28,7 +37,7 @@ being required rather than preferred.
 
 | Layer | Phase 1 (works today) | Phase 2 |
 | --- | --- | --- |
-| Kernel source | XNU 8796 (macOS 13.5) + 239 ordered patches | XNU 4903 (macOS 10.14.6, `xnu-4903.221.2`) — **new chain** |
+| Kernel source | XNU 8796 (macOS 13.5) + 239 ordered patches | XNU 4903 (macOS 10.14.6; latest public `xnu-4903.270.47`; exact 12.4.1 kernelcache is `xnu-4903.272.1`) — **new chain** |
 | Userland | iPhone X iOS 16 IPSW | iPhone X **iOS 12.4.1** IPSW (last iOS 12 for iPhone10,3) |
 | Root volume | HFS+ image + OS/App cryptexes | HFS+ image, no cryptexes |
 | Shared cache | chained fixups, `ignition_level=1`, dyld4 | classic bind opcodes, dyld3-era closures |
@@ -77,7 +86,7 @@ there; do not stack unverified steps.
 | # | Step | Pass condition |
 | --- | --- | --- |
 | 1 | Measure `userdata` on the phone | decides 16 vs 12; if > 11 GiB, iOS 16 may be viable and this plan unnecessary |
-| 2 | Get `xnu-4903.221.2`, build it for `MACHINE_CONFIG=SANTONI` on the macOS CI with **no** bring-up patches | compiles and links as a plain Mach-O |
+| 2 | Get `xnu-4903.270.47` (closest public tag to the exact 4903.272.1), build it for `MACHINE_CONFIG=SANTONI` on the macOS CI with **no** bring-up patches | compiles and links as a plain Mach-O |
 | 3 | Port the build plumbing only (`0001`–`0085` equivalents: machine config, armv8.0 codegen, no PAN, 4 KiB entry, board target) | links; `mkpayload` packages it |
 | 4 | Add the classic-fixup path to `mkpayload.py` | packaged payload passes `qemu-sweet.py` on the host |
 | 5 | Boot it on riva with the existing shim and ADT, **no root** | shim lines, then XNU's own console, then a "no root" panic |
@@ -93,9 +102,10 @@ phase 1, re-done against older APIs.
 
 1. **The IPSW**: iPhone10,3 iOS **12.4.1** (not 12.5.7 — that release is for
    devices stuck on iOS 12, and the iPhone X is not one of them).
-2. **A decision on the XNU source**: `xnu-4903.221.2` is the macOS 10.14.6
-   kernel. It is the closest published tree to iOS 12.4, and matches how phase
-   1 uses macOS 13.5's 8796 for iOS 16.
+2. **A decision on the XNU source**: `xnu-4903.270.47` is the latest published
+   4903 tag (macOS 10.14.6). The exact iOS 12.4.1 kernelcache is
+   `xnu-4903.272.1~1`; 270.47 is the closest public source. This matches how
+   phase 1 uses macOS 13.5's 8796 for iOS 16.
 3. **`userdata` size** from step 1.
 
 ## Recommendation
