@@ -11,6 +11,8 @@ generic/M06 paths for other boards.
 The GPU input-source guard (test_no_input_source_changes) ends at 0232;
 this touch patch is covered by the touch harness.
 
+Publish trigger for the riva-kernel branch (commit message [publish-kernel]).
+
 CI retrigger after restoring the GPU host test normal-console baseline.
 --- a/bsd/dev/santoni_sdhci.c
 +++ b/bsd/dev/santoni_sdhci.c
