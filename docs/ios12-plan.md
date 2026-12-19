@@ -1,18 +1,22 @@
 # Phase 2 — iOS 12 on riva
 
 ```
-status:  started 2026-12-18; D22AP extracted, XNU 4903 build next
+status:  started 2026-12-19; valid IPSW/root extracted, XNU 4903 build needs a 10.14 toolchain
 target:  XNU 4903 (iOS 12.4.1; exact kernel xnu-4903.272.1) + iPhone X (D22AP) iOS 12.4.1 userland
 ```
 
-> **Update 2026-12-18:** the iPhone X global/GSM 12.4.1 (16G102) IPSW is
-> present. Its kernelcache reports the exact kernel `xnu-4903.272.1~1`
-> (Darwin 18.7.0, RELEASE_ARM64_T8015); the latest public Apple tag on the
-> 4903 line is `xnu-4903.270.47`, so that is the source base. The IPSW's
-> `DeviceTree.d22ap.im4p` has been extracted. Its root DMG
-> (`048-77461-095.dmg`) currently has a 636,771,914-byte zero-filled hole and
-> fails its SHA-256; it needs a range repair or a fresh copy before a root
-> image can be built.
+> **Update 2026-12-19:** a valid iPhone X global/GSM 12.4.1 (16G102) IPSW is
+> in the workspace (SHA-256 `42b64dfa9b508719d4895d4aece2e35a037b1ca526f710a94e03ba97b8e0ad6a`),
+> and `048-77461-095.dmg` extracts cleanly. The exact kernelcache reports
+> `xnu-4903.272.1~1` (Darwin 18.7.0, RELEASE_ARM64_T8015); the latest public
+> Apple tag on the 4903 line is `xnu-4903.270.47`, so that is the source base.
+> `DeviceTree.d22ap.im4p` is extracted to `research/ipsw12/d22ap.adt`.
+>
+> **Toolchain gate:** the pinned `blacktop/darwin-xnu-build` used by the iOS 16
+> CI supports only macOS 12.5+ and its history/tags never included 10.14.6;
+> `pwn0rz/xnu-build` is hardcoded to xnu-8792.61.2. XNU 4903 therefore needs a
+> macOS 10.14.6 / Xcode 10 build environment, or a modern-Xcode compatibility
+> port, before step 2 can run. This is the current blocker for the iOS 12 chain.
 
 Phase 1 (this branch) is iOS **16** / XNU **8796**. "iOS 12" is not a setting on
 that tree: it is a different kernel source and a different userland. This file
@@ -102,10 +106,11 @@ phase 1, re-done against older APIs.
 
 1. **The IPSW**: iPhone10,3 iOS **12.4.1** (not 12.5.7 — that release is for
    devices stuck on iOS 12, and the iPhone X is not one of them).
-2. **A decision on the XNU source**: `xnu-4903.270.47` is the latest published
-   4903 tag (macOS 10.14.6). The exact iOS 12.4.1 kernelcache is
-   `xnu-4903.272.1~1`; 270.47 is the closest public source. This matches how
-   phase 1 uses macOS 13.5's 8796 for iOS 16.
+2. **A decision on the XNU source and build environment**: `xnu-4903.270.47`
+   is the latest published 4903 tag (macOS 10.14.6); the exact iOS 12.4.1
+   kernelcache is `xnu-4903.272.1~1`. The 4903 source needs a macOS 10.14.6 /
+   Xcode 10 build environment or a modern-Xcode port; the current 12.5+
+   `darwin-xnu-build` cannot build it.
 3. **`userdata` size** from step 1.
 
 ## Recommendation
