@@ -1,0 +1,75 @@
+Subject: [PATCH] riva: add FocalTech FTS FT5346 touch protocol
+
+The riva panel uses FocalTech FTS/FT5346 (rova DTS: focaltech,ic-type
+0x53460002, compatible focaltech,5346). FTS reads touch data with command
+0x01, not register 0x00, and returns 62 bytes: count at returned byte 1,
+points at returned byte 2 (6-byte slots, up to 10). Direct reads of 0x00
+with the inherited EDT generic parser explain the current probe failure
+and bad-data flood. Select FTS with touchfts=1; keep the existing
+generic/M06 paths for other boards.
+--- a/bsd/dev/santoni_sdhci.c
++++ b/bsd/dev/santoni_sdhci.c
+@@ -2968,6 +2968,10 @@
+ #define FT5435_EVENT_UP         1
+ #define FT5435_EVENT_CONTACT    2
+ #define FT5435_EVENT_RESERVED   3
++/* FocalTech FTS (riva FT5346): touch data command 0x01, 62-byte report. */
++#define FTS_TOUCH_CMD           0x01
++#define FTS_TOUCH_LEN           62
++#define FTS_MAX_POINTS          10
+ 
+ static struct {
+ 	const char *stage, *error;
+@@ -4306,7 +4310,7 @@
+ 
+ enum santoni_ft_version {
+ 	SANTONI_FT_UNKNOWN, SANTONI_FT_GENERIC, SANTONI_FT_M06,
+-	SANTONI_FT_M09, SANTONI_FT_M12, SANTONI_FT_EV
++	SANTONI_FT_M09, SANTONI_FT_M12, SANTONI_FT_EV, SANTONI_FT_FTS
+ };
+ static enum santoni_ft_version santoni_ft_version;
+ 
+@@ -4324,6 +4328,15 @@
+ 	uint8_t name[22], fw[2] = {0}, model = 0;
+ 	enum santoni_ft_version version;
+ 	const char *label;
++	int fts = 0;
++	if (PE_parse_boot_argn("touchfts", &fts, sizeof(fts)) && fts) {
++		if (!santoni_ft5435_read(tlmm, 0xa6, fw, sizeof(fw)) ||
++		    !santoni_ft5435_read(tlmm, 0xa8, &model, 1)) return false;
++		santoni_ft_version = SANTONI_FT_FTS;
++		printf("SANTONI TOUCH: firmware FTS FT5346 model=%02x fw=%02x,%02x\n",
++		    model, fw[0], fw[1]);
++		return true;
++	}
+ 	if (!santoni_ft5435_read(tlmm, 0xbb, name, sizeof(name))) return false;
+ 	if (santoni_ft_ep0(name + 1)) {
+ 		version = SANTONI_FT_M06;
+@@ -4371,6 +4384,27 @@
+ 	if (!pts || max_pts < 0) return -2;
+ 	if (santoni_ft_version == SANTONI_FT_UNKNOWN &&
+ 	    !santoni_ft5435_identify(tlmm)) return -1;
++	if (santoni_ft_version == SANTONI_FT_FTS) {
++		uint8_t ftsbuf[FTS_TOUCH_LEN];
++		if (!santoni_ft5435_read(tlmm, FTS_TOUCH_CMD, ftsbuf,
++		    sizeof(ftsbuf))) return -1;
++		int count = ftsbuf[1] & 0x0f;
++		if (count > FTS_MAX_POINTS) return -2;
++		int n = 0;
++		for (int i = 0; i < FTS_MAX_POINTS && n < max_pts; i++) {
++			const uint8_t *p = ftsbuf + 2 + i * 6;
++			int ev = p[0] >> 6;
++			if (ev == FT5435_EVENT_RESERVED) continue;
++			int id = p[2] >> 4;
++			if (id >= FTS_MAX_POINTS) continue;
++			pts[n].id = id;
++			pts[n].x = ((p[0] & 0x0f) << 8) | p[1];
++			pts[n].y = ((p[2] & 0x0f) << 8) | p[3];
++			pts[n].down = ev != FT5435_EVENT_UP;
++			n++;
++		}
++		return n;
++	}
+ 	bool m06 = santoni_ft_version == SANTONI_FT_M06;
+ 	if (!santoni_ft5435_read(tlmm, m06 ? FT5435_CMD_REPORT : 0x00,
+ 	    buf, m06 ? FT5435_REPORT_LEN : sizeof(buf))) return -1;

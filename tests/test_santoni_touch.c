@@ -69,6 +69,7 @@ static bool spmi_mutex_held;
 static void (*started_threads[4])(void *, wait_result_t);
 static unsigned nstarted_threads;
 static int rpm_enabled;
+static int touchfts_enabled;
 static jmp_buf thread_exit;
 static char driver_log[32768];
 static size_t log_used;
@@ -290,9 +291,16 @@ static vm_offset_t ml_io_map(uint64_t pa, size_t size)
 
 static bool PE_parse_boot_argn(const char *name, void *p, int size)
 {
-    if (strcmp(name, "santonirpm") || size != sizeof(int)) return false;
-    memcpy(p, &rpm_enabled, sizeof(rpm_enabled));
-    return true;
+    if (size != sizeof(int)) return false;
+    if (!strcmp(name, "santonirpm")) {
+        memcpy(p, &rpm_enabled, sizeof(rpm_enabled));
+        return true;
+    }
+    if (!strcmp(name, "touchfts")) {
+        memcpy(p, &touchfts_enabled, sizeof(touchfts_enabled));
+        return true;
+    }
+    return false;
 }
 static int kernel_thread_start(void (*fn)(void *, wait_result_t),
                                __unused void *p, thread_t *t)
@@ -550,6 +558,64 @@ static void touch_evervision(void)
     struct santoni_touch_point pts[5];
     CHECK(santoni_ft5435_read_points((vm_offset_t)gpio, pts, 5) == 1);
     CHECK(pts[0].x == 456 && pts[0].y == 123 && bus.reads[0x53] == 1);
+}
+
+static void fts_empty(uint8_t *p)
+{
+    memset(p, 0, 62);
+    for (unsigned i = 0; i < 10; i++) {
+        p[2 + 6*i] = 0xc0; /* reserved event */
+        p[4 + 6*i] = 0xf0;
+    }
+}
+
+static void fts_slot(uint8_t *p, unsigned slot, unsigned ev, unsigned id,
+                     unsigned x, unsigned y)
+{
+    p += 2 + 6*slot;
+    p[0] = (uint8_t)((ev << 6) | (x >> 8)); p[1] = (uint8_t)x;
+    p[2] = (uint8_t)((id << 4) | (y >> 8)); p[3] = (uint8_t)y;
+}
+
+static void touch_fts(void)
+{
+    touchfts_enabled = 1;
+    init_i2c();
+    uint8_t *p = bus.data[1];
+    fts_empty(p);
+    p[1] = 2;
+    fts_slot(p, 0, 2, 0, 100, 200);
+    fts_slot(p, 9, 2, 9, 719, 1279);
+    struct santoni_touch_point pts[10];
+    CHECK(santoni_ft5435_read_points((vm_offset_t)gpio, pts, 10) == 2);
+    CHECK(pts[0].id == 0 && pts[0].down && pts[0].x == 100 && pts[0].y == 200);
+    CHECK(pts[1].id == 9 && pts[1].down && pts[1].x == 719 && pts[1].y == 1279);
+    CHECK(bus.bytes[1] == 62);
+    CHECK(bus.reads[0] == 0);
+    CHECK(santoni_ft_version == SANTONI_FT_FTS);
+    CHECK(strstr(driver_log, "FTS FT5346"));
+}
+
+static void touch_fts_bad_count(void)
+{
+    touchfts_enabled = 1;
+    init_i2c();
+    uint8_t *p = bus.data[1];
+    fts_empty(p);
+    p[1] = 11;
+    struct santoni_touch_point pts[10];
+    CHECK(santoni_ft5435_read_points((vm_offset_t)gpio, pts, 10) == -2);
+}
+
+static void touch_fts_identify(void)
+{
+    touchfts_enabled = 1;
+    init_i2c();
+    CHECK(santoni_ft5435_identify((vm_offset_t)gpio));
+    CHECK(santoni_ft_version == SANTONI_FT_FTS);
+    CHECK(strstr(driver_log, "FTS FT5346"));
+    CHECK(bus.reads[0xbb] == 0);
+    CHECK(bus.reads[0xa6] == 1 && bus.reads[0xa8] == 1);
 }
 
 static void m06_frame(uint8_t *p, unsigned ev)
@@ -1114,6 +1180,9 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"touch_bad_count", touch_bad_count},
     {"touch_id_bound", touch_id_bound},
     {"touch_evervision", touch_evervision},
+    {"touch_fts", touch_fts},
+    {"touch_fts_bad_count", touch_fts_bad_count},
+    {"touch_fts_identify", touch_fts_identify},
     {"touch_m06", touch_m06},
     {"touch_m06_bad_crc", touch_m06_bad_crc},
     {"touch_m06_down_keeps_contact", touch_m06_down_keeps_contact},
