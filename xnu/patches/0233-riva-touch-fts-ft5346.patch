@@ -10,6 +10,8 @@ generic/M06 paths for other boards.
 
 The GPU input-source guard (test_no_input_source_changes) ends at 0232;
 this touch patch is covered by the touch harness.
+
+CI retrigger after restoring the GPU host test normal-console baseline.
 --- a/bsd/dev/santoni_sdhci.c
 +++ b/bsd/dev/santoni_sdhci.c
 @@ -2968,6 +2968,10 @@
