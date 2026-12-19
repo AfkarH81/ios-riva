@@ -754,7 +754,10 @@ int main(void) {
 
     def test_no_input_source_changes(self):
         before = reconstruct(self.path / 'input-before', through=179)
-        after = reconstruct(self.path / 'input-after')
+        # 0233 is the riva FTS touch protocol patch, after the GPU series; the
+        # GPU input guard ends at the last GPU patch (0232).  The FTS change is
+        # covered by tests/test_santoni_touch.py.
+        after = reconstruct(self.path / 'input-after', through=232)
         self.assertEqual(before['sha256'], after['sha256'])
 
     def test_no_secure_or_wrong_SoC_writes(self):

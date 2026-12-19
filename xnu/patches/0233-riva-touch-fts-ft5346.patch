@@ -7,6 +7,9 @@ points at returned byte 2 (6-byte slots, up to 10). Direct reads of 0x00
 with the inherited EDT generic parser explain the current probe failure
 and bad-data flood. Select FTS with touchfts=1; keep the existing
 generic/M06 paths for other boards.
+
+The GPU input-source guard (test_no_input_source_changes) ends at 0232;
+this touch patch is covered by the touch harness.
 --- a/bsd/dev/santoni_sdhci.c
 +++ b/bsd/dev/santoni_sdhci.c
 @@ -2968,6 +2968,10 @@
