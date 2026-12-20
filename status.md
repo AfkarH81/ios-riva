@@ -1,19 +1,35 @@
 # riva status — 2026-12-20
 
 **iOS 16.7.16 (20H392) / XNU 8796 boots on the Redmi 5A (`riva`); touchscreen
-works.**
+works. The iPhone X 1125x2436 UI is scaled to the 720x1280 panel: the
+rdar:45025538 banner is gone and the home bar/status bar are visible.**
 
 - Rootfs: iOS 16.7.16 HFS+ image on the repartitioned `userdata` p49. The root
   image is not distributed in this repository.
-- Boot: RAM-only `fastboot boot`; the boot partition remains stock.
+- Boot: the boot partition now carries the debug-flood image (flashed
+  2026-12-20 with the owner's authorization; the stock boot backup is kept
+  locally). Other test images use `fastboot boot`; the stock partition table
+  and `userdata` p49 are unchanged.
+- Display: logical iPhone X 1125x2436 @3x, scaled to the 720x1280 panel by
+  patch 0234. The UI is smaller/squashed (19.5:9 rendered into 16:9);
+  keyboard/typing verification is still pending.
 - Touch: FocalTech FT5346 via the FTS protocol (`touchfts=1`, patch 0233);
   touch events reach `SWEET HID`.
 - Setup: Setup Assistant is skipped; the home screen and Settings are
   accessible (rootfs with Setup-skip plists).
-- Buttons: side buttons (Power, Volume Up/Down) are the supported path; the
-  front capacitive Menu/Home/Back keys have no function in this port.
+- Buttons: Power locks and wakes the display (verified); Volume Up/Down HID
+  events appear; final volume behavior needs the audio driver. The front
+  capacitive Menu/Home/Back keys have no function in this port.
+- Battery/charging and backlight: BQ27426 + BQ25601 (patch 0235, i2c-5
+  GPIO18/19) and the PM8937 LPG backlight (patch 0236) are in the kernel and
+  pass CI; on-device verification is pending. `sweetfb_stayon=0` for riva
+  allows the display to turn off.
+- Audio/speaker: not implemented; riva uses `int_codec` + external speaker
+  amplifier GPIO124 (the postmarketOS MSM89x7 page was unreachable; hackios
+  audio is the closest iOS integration reference).
 - GPU: riva is Adreno 308 (A3xx). The inherited A505/A5xx GPU chain stays
-  disabled; A3xx acceleration is not implemented yet.
+  disabled; `a300_pfp.fw`/`a300_pm4.fw` are available locally, but A3xx
+  acceleration is not implemented yet.
 - No Apple iOS binaries, rootfs/DMG/IPSW images, firmware/vendor blobs, device
   dumps, serials/IMEI, or Apple screenshots are distributed here. See
   [docs/legal.md](docs/legal.md).

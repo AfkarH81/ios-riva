@@ -10,11 +10,18 @@ Last updated: 2026-12-20.
 - **Touchscreen:** works. The riva panel uses a FocalTech FT5346; the FTS
   protocol is selected with `touchfts=1` (patch
   `0233-riva-touch-fts-ft5346.patch`). Touch data reaches `SWEET HID`.
+- **Display (2026-12-20):** the iPhone X 1125x2436 @3x canvas
+  (`display-scale 3`) is scaled to the 720x1280 panel by patch 0234. The red
+  `rdar:45025538` banner is gone; the home bar and the status bar (clock and
+  charging icon) are visible. The UI is smaller/squashed (19.5:9 rendered
+  into 16:9); keyboard/typing verification is still pending.
 - **Setup:** Setup Assistant is skipped; the home screen and Settings are
   accessible. The first rootfs after touch (`1fbceef1...`) lacked the
   Setup-skip plists and stopped at "Apps & Data"; adding them fixed it.
-- **Boot mode:** the Android boot partition remains stock; test images are
-  loaded with `fastboot boot` (RAM only).
+- **Boot mode:** the boot partition now carries the debug-flood image
+  (flashed 2026-12-20 with the owner's authorization; the stock boot backup
+  is kept locally). Other test images are loaded with `fastboot boot`; the
+  stock partition table and `userdata` p49 are unchanged.
 - **Verified by the device owner** on 2026-12-20. No serial number or IMEI is
   recorded in this repository.
 
@@ -37,13 +44,21 @@ Last updated: 2026-12-20.
     MCForceShowCloudConfigurationUI off).
 - The rootfs image is a local build artifact and is not distributed here.
 
+- Later display/battery work (2026-12-20): the verified scaled-display kernel
+  is from commit `2236ea0` / `riva-kernel` `68ac023`; the debug-flood image
+  on the boot partition uses kernel `68b702d` with `SHIM_CONSOLE_DEBUG=1`.
+  The BQ27426/BQ25601 battery driver (`0235`) and PM8937 LPG backlight
+  (`0236`, `riva-kernel` `bd225ab`) pass CI; on-device verification is
+  pending. `sweetfb_stayon=0` for riva permits the display-off request.
+
 ## Input
 
 - **Touchscreen:** FT5346 via FTS; verified.
 - **Side buttons:** Power, Volume Up and Volume Down are the supported path.
   The inherited PM8937 PON / TLMM GPIO91 button driver is present and its
-  `SANTONI KEYS` + `SWEET HID` (`0x30`, `0xe9`, `0xea`) events appear in logs;
-  final iOS lock/wake and volume behavior is still to be verified on the phone.
+  `SANTONI KEYS` + `SWEET HID` (`0x30`, `0xe9`, `0xea`) events appear in logs.
+  **Power locks and wakes the display** (verified 2026-12-20); final Volume
+  behavior needs the audio driver.
 - **Front capacitive keys:** the Menu/Home/Back buttons have no function in
   this port. The riva DTS has `focaltech,have-key` but no key coordinates/key
   map, and the XNU FTS patch does not implement touch keys.
@@ -53,7 +68,19 @@ Last updated: 2026-12-20.
 - **GPU acceleration:** the riva GPU is an Adreno 308 (A3xx). The inherited
   XNU GPU code is santoni A505/A5xx and is disabled; an A3xx backend, A300
   firmware, command processor and Mesa/freedreno A3xx userspace are not
-  implemented. The UI runs with CPU display rendering.
+  implemented. `a300_pfp.fw` and `a300_pm4.fw` are available locally but the
+  A3xx backend is still missing. The UI runs with CPU display rendering.
+- **Audio/speaker:** not implemented. Riva uses `int_codec` with an external
+  speaker amplifier on GPIO124; the hackios `/dev/hakios-audio` +
+  AudioServerPlugIn stack is the closest iOS reference. Volume buttons
+  cannot be fully verified without it.
+- **Battery/charging and backlight:** drivers are in the kernel (BQ27426 +
+  BQ25601 on i2c-5 GPIO18/19, patch `0235`; PM8937 LPG PWM backlight, patch
+  `0236`) and pass CI, but are not yet verified on the device.
+- **Keyboard/typing:** still to be verified with the scaled display.
+- **Userland hang:** the scaled-display boot log repeats `exec xpcproxy`,
+  `fairplayd.H2` and `bluetoothd` spawns; this is a userland issue, not a
+  kernel panic. The debug/native image remains the stable fallback.
 - **AKS selectors:** `securityd sel 10` (wrap_key) and `profiled sel 31`
   (get_configuration) still return unsupported; boot and touch work without
   them. The riva kernel has AKS 35/101 support.
@@ -64,7 +91,7 @@ Last updated: 2026-12-20.
   applied to the rootfs image; build-tool defaults for these steps still need
   to be made reproducible.
 - **Buttons:** the front capacitive Menu/Home/Back keys are not functional;
-  side-button UI behavior remains to be verified.
+  Power is verified, Volume awaits the audio driver.
 - **iOS 12** is a separate, larger kernel chain; see
   [ios12-plan.md](ios12-plan.md).
 
