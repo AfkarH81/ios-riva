@@ -85,7 +85,8 @@ fi
 # Always materialise the ADT. mkpayload needs it, and it is also the only way to
 # see exactly what the kernel will be told without a running device:
 #   python3 ../tools/adt.py dump "out/$DEVICE.adt"
-python3 ../tools/mkadt.py "out/$DEVICE.adt" --native --device "$DEVICE"
+ADT_DEVICE="${ADT_DEVICE:-$DEVICE}"
+python3 ../tools/mkadt.py "out/$DEVICE.adt" --native --device "$ADT_DEVICE"
 
 if [ -n "$PAYLOAD" ]; then
 	magic=$(python3 -c "import sys; f=open(sys.argv[1],'rb'); b=f.read(4); print(b.hex())" "$PAYLOAD" 2>/dev/null || true)

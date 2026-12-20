@@ -87,6 +87,17 @@ Last updated: 2026-12-20.
   (`test_gofile_upload`); after restoring `jq` those tests pass 5/5. Not yet
   booted.
 
+- iPhone 8 Plus product experiment (2026-12-21): the iPhone 8 Plus 16.7.16
+  `DeviceTree.d21ap.im4p` was fetched from Apple's CDN and decoded to
+  `research/ipsw-x/d21ap.adt`. `mkadt` now has an `iphone8plus` device
+  (riva MSM8917 hardware + D21AP/iPhone10,2 product, `home-button-type` 0),
+  and `shim/build.sh` accepts `ADT_DEVICE=iphone8plus`. Image with kernel
+  0236 built/wrapped as
+  `ios16-work/images/riva-shim-ios16-iphone8plus.img` (35,663,872 B, SHA-256
+  dcda630bcfa866a367fe3ba01441030a868321708f4736b2454e01cfa6357600);
+  host tests still running; not yet booted. The iPhone X home bar would
+  disappear; keyboard/rdar should improve. Test via `fastboot boot`.
+
 - Later display/battery work (2026-12-20): the verified scaled-display kernel
   is from commit `2236ea0` / `riva-kernel` `68ac023`; the debug-flood image
   on the boot partition uses kernel `68b702d` with `SHIM_CONSOLE_DEBUG=1`.

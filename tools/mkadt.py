@@ -65,6 +65,19 @@ DEVICES = {
 		'cpu_clock': {1: 1401600000},
 		'ecid': 0x5349564152495601,	# 'SIVARIV' region tag + 1, synthetic
 	},
+	# Same riva hardware, but the iPhone 8 Plus (D21AP / iPhone10,2) product
+	# identity. The native 720x1280@2 panel is 360x640 points, the same
+	# point size as the iPhone 8 Plus; the D22AP (iPhone X) /product was
+	# what made the status bar/keyboard mismatch on the native panel.
+	'iphone8plus': {
+		'soc': 'msm8917',
+		'soc_compat': ['xiaomi,riva', 'xiaomi,sweet', 'qcom,msm8917'],
+		'cpu_compat': ['arm,cortex-a53', 'qcom,kryo250', 'ARM,v8'],
+		'cpu_phys_ids': [0x100, 0x101, 0x102, 0x103],
+		'cpu_clock': {1: 1401600000},
+		'ecid': 0x5349564152495602,	# synthetic, distinct from riva
+		'product': 'd21ap',
+	},
 }
 
 
@@ -75,11 +88,24 @@ DEVICES = {
 #   tools/remotezip.py URL DeviceTree.d22ap.im4p DIR
 #   ipsw img4 im4p extract DIR/Firmware/all_flash/DeviceTree.d22ap.im4p -o d22ap.adt
 D22AP_ADT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../research/ipsw-x/d22ap.adt')
+D21AP_ADT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../research/ipsw-x/d21ap.adt')
 
 
 def d22ap_product(path=D22AP_ADT):
     """/product properties of the real D22AP tree, without the syscfg
     placeholders iBoot would fill in (flag bit set) and the node bookkeeping."""
+    if not os.path.exists(path):
+        print(f'warning: {path} missing, no /product node', file=sys.stderr)
+        return None
+    root, _ = adt.parse(open(path, 'rb').read())
+    for c in root.children:
+        if dict((k, v) for k, f, v in c.props).get('name') == b'product\0':
+            return [(k, v) for k, f, v in c.props if not f and k not in ('name', 'AAPL,phandle')]
+    raise SystemExit(f'{path}: no /product node')
+
+
+def d21ap_product(path=D21AP_ADT):
+    """/product properties of the real D21AP (iPhone 8 Plus) tree."""
     if not os.path.exists(path):
         print(f'warning: {path} missing, no /product node', file=sys.stderr)
         return None
@@ -107,6 +133,7 @@ def build(seed=None, qemu=False, native=False, device=None):
     if device not in DEVICES:
         raise SystemExit(f'mkadt: unknown device {device!r} (have {", ".join(DEVICES)})')
     dev = DEVICES[device]
+    d21 = dev.get('product') == 'd21ap'
     phys_base, mem_size = PHYS_BASE, MEM_SIZE
     gicd, gicc, timebase = (QEMU_GICD, QEMU_GICC, QEMU_TIMEBASE) if qemu else (GICD, GICC, TIMEBASE)
     seed = seed if seed is not None else os.urandom(64)
@@ -263,15 +290,15 @@ def build(seed=None, qemu=False, native=False, device=None):
     defaults = node('defaults', [ph(), ('no-effaceable-storage', u32(1))])
 
     # MobileGestalt HomeButtonType = IODeviceTree:/buttons home-button-type
-    # (D22AP: 2, no Home button; absent = 0 = Home-button device).
+    # (D22AP: 2, no Home button; D21AP: 0, Home button).
     buttons = node('buttons', [
         ph(),
         ('button-names', cstr('volup') + cstr('voldown') + cstr('hold')),
-        ('home-button-type', u32(2)),
+        ('home-button-type', u32(0 if d21 else 2)),
         ('opposed-power-vol-buttons', u32(1)),
     ])
 
-    product_props = d22ap_product()
+    product_props = d21ap_product() if d21 else d22ap_product()
     # Our framebuffer is sRGB 8-bit. With the iPhone X's 'P3' MobileGestalt says
     # HasExtendedColorDisplay and WebKit renders page tiles into 10-bit surfaces
     # ('w30r', 'b3a8') that this kernel does not provide: Safari pages stay blank.
@@ -279,16 +306,20 @@ def build(seed=None, qemu=False, native=False, device=None):
         product_props = [(k, cstr('sRGB') if k == 'artwork-display-gamut' else v) for k, v in product_props]
     product = [node('product', [ph()] + product_props)] if product_props else []
 
-    # Identity of the iPhone X whose userland runs here: compatible[0] is
-    # hw.model/hw.target (D22AP), model is hw.machine/hw.product (iPhone10,3).
+    # Identity of the product whose userland runs here: compatible[0] is
+    # hw.model/hw.target (D21AP or D22AP), model is hw.machine/hw.product
+    # (iPhone10,2 or iPhone10,3).
     # The trailing entries name the silicon we actually run on.
+    prod = 'D21AP' if d21 else 'D22AP'
+    prod_id = 'iPhone10,2' if d21 else 'iPhone10,3'
+    prod_family = 'D21' if d21 else 'D22'
     return node('device-tree', [
         ph(),
-        ('compatible', cstr('D22AP') + cstr('iPhone10,3') +
+        ('compatible', cstr(prod) + cstr(prod_id) +
                        b''.join(cstr(c) for c in dev['soc_compat']) + cstr('AppleARM')),
-        ('model', cstr('iPhone10,3')),
-        ('target-type', cstr('D22')),
-        ('target-sub-type', cstr('D22AP')),
+        ('model', cstr(prod_id)),
+        ('target-type', cstr(prod_family)),
+        ('target-sub-type', cstr(prod)),
         ('manufacturer', cstr('Apple Inc.')),
         ('#address-cells', u32(2)),
         ('#size-cells', u32(2)),
