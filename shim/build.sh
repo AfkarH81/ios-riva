@@ -78,6 +78,7 @@ fi
 if [ "$DEVICE" = riva ]; then
 	CMDLINE="${CMDLINE/ sweetfb_native=1/}"
 	CMDLINE="${CMDLINE/sweetbattery=0/sweetbattery=1}"
+	CMDLINE="${CMDLINE/sweetfb_stayon=1/sweetfb_stayon=0}"
 fi
 # Always materialise the ADT. mkpayload needs it, and it is also the only way to
 # see exactly what the kernel will be told without a running device:
