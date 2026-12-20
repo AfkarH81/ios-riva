@@ -35,7 +35,10 @@ scaling is disabled for CPU cost and the rdar:45025538 banner is accepted.**
   pass CI; on-device verification is pending. `sweetfb_stayon=0` for riva
   allows the display to turn off.
 - Audio/speaker: not implemented; riva uses `int_codec` + external speaker
-  amplifier GPIO124. The Nura wiki riva page reports **audio works** and
+  amplifier GPIO124; the mainline UCM (`ucm2/Xiaomi/riva/HiFi.conf`) says
+  the speaker is an **AW8738/AW8736** amp on **HPHL**, all analog I/O on
+  the **PM8937** internal codec, PCM **PRI_MI2S_RX/TERT_MI2S_TX**. The Nura
+  wiki riva page reports **audio works** and
   **3D acceleration works** on mainline (`msm89x7-mainline`,
   `linux-postmarketos-qcom-msm89x7`, `device-qcom-msm89x7`); hackios audio
   remains the closest iOS HAL reference.

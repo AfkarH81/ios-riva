@@ -137,6 +137,14 @@ Last updated: 2026-12-20.
   mainline MSM89x7 port (`msm89x7-mainline`,
   `linux-postmarketos-qcom-msm89x7`, `device-qcom-msm89x7`). Volume buttons
   cannot be fully verified without it.
+
+  Mainline UCM detail (2026-12-21,
+  `msm89x7-mainline/alsa-ucm-conf/ucm2/Xiaomi/riva/HiFi.conf`): all analog
+  I/O is on the internal **PM8937 codec**; the speaker is an
+  **AW8738/AW8736** amplifier on **HPHL**; PCM is
+  **PRI_MI2S_RX/TERT_MI2S_TX**; codec sequences are `msm8953-wcd`; the riva
+  DTS has `qcom,msm-spk-ext-pa = <&tlmm 124 0>`. Mainline kernel drivers are
+  `lpass` + `qdsp6` (ADSP) + codec drivers.
 - **Battery/charging and backlight:** drivers are in the kernel (BQ27426 +
   BQ25601 on i2c-5 GPIO18/19, patch `0235`; PM8937 LPG PWM backlight, patch
   `0236`) and pass CI, but are not yet verified on the device.
