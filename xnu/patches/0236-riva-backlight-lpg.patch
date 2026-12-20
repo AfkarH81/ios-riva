@@ -1,0 +1,144 @@
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -42,6 +42,9 @@
+ extern "C" void topaz_modem_init(void);
+ extern "C" void sweet_busy_init(void);              /* iokit/Kernel/arm/SweetBusy.cpp (boot-arg sweetbusy=N) */             /* iokit/Kernel/arm/TopazModem.cpp (boot-arg modem=1) */
+ extern "C" int sweet_console_copy_dirty(void *dst);
++#if defined(SANTONI)
++extern "C" void sweet_i2c1_backlight_set(int on);
++#endif
+ 
+ /*
+  * topaz: a surface the MDP may still be fetching counts as in use, so
+@@ -1495,6 +1498,11 @@
+ 					fFB->setPanelLevel(level);
+ 				}
+ 			}
++#if defined(SANTONI)
++			if (changed) {
++				sweet_i2c1_backlight_set(!off);
++			}
++#endif
+ 			IOLog("SWEET FB: display %s\n", off ? "off" : "on");
+ 		}
+ 		break;
+--- a/bsd/dev/sweet_i2c1.c
++++ b/bsd/dev/sweet_i2c1.c
+@@ -212,6 +212,117 @@
+ 	riva_i2c_stop(riva_batt_tlmm);
+ 	return 0;
+ }
++
++/*
++ * riva backlight: PM8937 LPG channel 0 at SPMI 0xbc00. The bootloader
++ * already programs the PWM (100 kHz). Save its value/enable the first
++ * time and restore on wake; on lock only the PWM value is driven to 0.
++ * The PMIC is reached with the same SPMI controller the touch/keys code
++ * uses (EXT_READL opcode 1, EXT_WRITEL opcode 0).
++ */
++#define RIVA_SPMI_CORE_PHYS     0x0200f000UL
++#define RIVA_SPMI_OBS_PHYS      0x02c00000UL
++#define RIVA_SPMI_APID_MAX      256
++#define RIVA_SPMI_CMD_EXT_READL (1U << 27)
++#define RIVA_SPMI_CMD_EXT_WRITEL 0U
++#define RIVA_SPMI_STATUS_DONE   (1U << 0)
++#define RIVA_SPMI_STATUS_ERROR  0x0eU
++#define RIVA_LPG_BASE           0xbc00
++#define RIVA_LPG_PWM_VALUE      0x44
++#define RIVA_LPG_PWM_ENABLE     0x46
++#define RIVA_LPG_PWM_SYNC       0x47
++
++static vm_offset_t riva_bl_core, riva_bl_obs;
++static int riva_bl_apid = -1;
++static bool riva_bl_saved;
++static uint8_t riva_bl_lo, riva_bl_hi, riva_bl_ctrl;
++
++static bool
++riva_bl_spmi(uint16_t addr, bool write, uint8_t *value)
++{
++	if (riva_bl_core == 0) {
++		riva_bl_core = ml_io_map(RIVA_SPMI_CORE_PHYS, 0x1000);
++		if (riva_bl_core == 0) {
++			return false;
++		}
++	}
++	uint16_t ppid = (addr >> 8) & 0xfffU;
++	int apid = -1;
++	for (int i = 0; i < RIVA_SPMI_APID_MAX; i++) {
++		uint32_t map = *(volatile uint32_t *)(riva_bl_core + 0x800 + 4 * i);
++		if (map && ((map >> 8) & 0xfffU) == ppid) {
++			apid = i;
++			break;
++		}
++	}
++	if (apid < 0) {
++		return false;
++	}
++	if (apid != riva_bl_apid) {
++		riva_bl_obs = ml_io_map(RIVA_SPMI_OBS_PHYS + 0x8000UL * (uint32_t)apid, 0x1000);
++		riva_bl_apid = riva_bl_obs ? apid : -1;
++		if (riva_bl_obs == 0) {
++			return false;
++		}
++	}
++	*(volatile uint32_t *)(riva_bl_obs + 0x00) =
++	    (write ? RIVA_SPMI_CMD_EXT_WRITEL : RIVA_SPMI_CMD_EXT_READL) |
++	    ((uint32_t)(addr & 0xffU) << 4);
++	if (write) {
++		*(volatile uint32_t *)(riva_bl_obs + 0x18) = *value;
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++	for (int i = 0; i < 1000; i++) {
++		uint32_t status = *(volatile uint32_t *)(riva_bl_obs + 0x08);
++		if (status & RIVA_SPMI_STATUS_DONE) {
++			if (status & RIVA_SPMI_STATUS_ERROR) {
++				return false;
++			}
++			if (!write) {
++				*value = (uint8_t)(*(volatile uint32_t *)(riva_bl_obs + 0x18) & 0xffU);
++			}
++			return true;
++		}
++		delay(1);
++	}
++	return false;
++}
++
++static bool
++riva_bl_read(uint16_t addr, uint8_t *value)
++{
++	return riva_bl_spmi(addr, false, value);
++}
++
++static bool
++riva_bl_write(uint16_t addr, uint8_t value)
++{
++	return riva_bl_spmi(addr, true, &value);
++}
++
++void
++sweet_i2c1_backlight_set(int on)
++{
++	if (!riva_bl_saved) {
++		riva_bl_saved = riva_bl_read(RIVA_LPG_BASE | RIVA_LPG_PWM_VALUE, &riva_bl_lo) &&
++		    riva_bl_read(RIVA_LPG_BASE | (RIVA_LPG_PWM_VALUE + 1), &riva_bl_hi) &&
++		    riva_bl_read(RIVA_LPG_BASE | RIVA_LPG_PWM_ENABLE, &riva_bl_ctrl);
++	}
++	if (on) {
++		if (riva_bl_saved) {
++			riva_bl_write(RIVA_LPG_BASE | RIVA_LPG_PWM_VALUE, riva_bl_lo);
++			riva_bl_write(RIVA_LPG_BASE | (RIVA_LPG_PWM_VALUE + 1), riva_bl_hi);
++			riva_bl_write(RIVA_LPG_BASE | RIVA_LPG_PWM_ENABLE, riva_bl_ctrl);
++			riva_bl_write(RIVA_LPG_BASE | RIVA_LPG_PWM_SYNC, 1);
++		}
++	} else {
++		riva_bl_write(RIVA_LPG_BASE | RIVA_LPG_PWM_VALUE, 0);
++		riva_bl_write(RIVA_LPG_BASE | (RIVA_LPG_PWM_VALUE + 1), 0);
++		riva_bl_write(RIVA_LPG_BASE | RIVA_LPG_PWM_SYNC, 1);
++	}
++	printf("SWEET BL: backlight %s (saved=%d value=%02x%02x ctrl=%02x)\n",
++	    on ? "on" : "off", riva_bl_saved, riva_bl_hi, riva_bl_lo, riva_bl_ctrl);
++}
+ #else
+ static vm_offset_t i2c1_se, i2c1_gcc, i2c1_west;
+ static bool i2c1_ready;
