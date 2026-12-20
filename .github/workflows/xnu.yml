@@ -1,5 +1,8 @@
 name: xnu
 
+# Host tests validate the first shim/build.sh CMDLINE baseline. riva strips
+# sweetfb_native there for its 750x1334 iPhone 8 logical display.
+
 on:
   workflow_dispatch:
     inputs:
