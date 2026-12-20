@@ -1,8 +1,8 @@
 # riva status — 2026-12-20
 
 **iOS 16.7.16 (20H392) / XNU 8796 boots on the Redmi 5A (`riva`); touchscreen
-works. The iPhone X 1125x2436 UI is scaled to the 720x1280 panel: the
-rdar:45025538 banner is gone and the home bar/status bar are visible.**
+works. The native 720x1280/2 display is restored; the iPhone X 1125x2436
+scaling is disabled for CPU cost and the rdar:45025538 banner is accepted.**
 
 - Rootfs: iOS 16.7.16 HFS+ image on the repartitioned `userdata` p49. The root
   image is not distributed in this repository.
@@ -10,9 +10,13 @@ rdar:45025538 banner is gone and the home bar/status bar are visible.**
   2026-12-20 with the owner's authorization; the stock boot backup is kept
   locally). Other test images use `fastboot boot`; the stock partition table
   and `userdata` p49 are unchanged.
-- Display: logical iPhone X 1125x2436 @3x, scaled to the 720x1280 panel by
-  patch 0234. The UI is smaller/squashed (19.5:9 rendered into 16:9);
-  keyboard/typing verification is still pending.
+- Display: native 720x1280 @2x (360x640 pt), `sweetfb_native=1`. The iPhone X
+  1125x2436 scaling (patch 0234) is kept in the kernel but disabled; the
+  red `rdar:45025538` banner is accepted for CPU cost. The debug-flood image
+  flashed to boot used `sweetfb_stayon=0` without the 0236 backlight and
+  showed a blank screen/no logs; native normal and native debug-console
+  images are being rebuilt from the 0236 kernel (`bd225ab`). Keyboard/typing
+  verification is still pending.
 - Touch: FocalTech FT5346 via the FTS protocol (`touchfts=1`, patch 0233);
   touch events reach `SWEET HID`.
 - Setup: Setup Assistant is skipped; the home screen and Settings are

@@ -10,11 +10,17 @@ Last updated: 2026-12-20.
 - **Touchscreen:** works. The riva panel uses a FocalTech FT5346; the FTS
   protocol is selected with `touchfts=1` (patch
   `0233-riva-touch-fts-ft5346.patch`). Touch data reaches `SWEET HID`.
-- **Display (2026-12-20):** the iPhone X 1125x2436 @3x canvas
-  (`display-scale 3`) is scaled to the 720x1280 panel by patch 0234. The red
-  `rdar:45025538` banner is gone; the home bar and the status bar (clock and
-  charging icon) are visible. The UI is smaller/squashed (19.5:9 rendered
-  into 16:9); keyboard/typing verification is still pending.
+- **Display (2026-12-20):** the native 720x1280 @2x panel (360x640 pt) is
+  restored with `sweetfb_native=1`; the owner chose to disable the iPhone X
+  1125x2436 scaling for CPU cost and accept the red `rdar:45025538` banner.
+  The scaled mode had been verified: the banner went away, the home bar and
+  status bar (clock/charging icon) appeared, and the UI was smaller/squashed
+  (19.5:9 into 16:9). Patch 0234 remains in the kernel but is inactive on
+  the native panel. The debug-flood image on the boot partition used
+  `sweetfb_stayon=0` without the 0236 backlight and showed a blank screen/no
+  logs after flashing; native normal and native debug-console images are
+  being rebuilt from the 0236 kernel (`bd225ab`). Keyboard/typing remains
+  to be verified.
 - **Setup:** Setup Assistant is skipped; the home screen and Settings are
   accessible. The first rootfs after touch (`1fbceef1...`) lacked the
   Setup-skip plists and stopped at "Apps & Data"; adding them fixed it.
@@ -50,6 +56,10 @@ Last updated: 2026-12-20.
   The BQ27426/BQ25601 battery driver (`0235`) and PM8937 LPG backlight
   (`0236`, `riva-kernel` `bd225ab`) pass CI; on-device verification is
   pending. `sweetfb_stayon=0` for riva permits the display-off request.
+  After the flood image showed a blank screen, the owner asked to return to
+  the native panel and leave the rdar bug; `mkadt` now uses `--native` and
+  `display-scale 2`, and `shim/build.sh` no longer strips `sweetfb_native`.
+  The native normal/debug images are the next test artifacts.
 
 ## Input
 

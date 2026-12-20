@@ -72,22 +72,20 @@ CMDLINE="debug=0x14e serial=3 disable_kprintf_output=0 sweetfb_native=1 sweetfb_
 if [ "${SHIM_CONSOLE_DEBUG:-0}" = 1 ]; then
 	CMDLINE="${CMDLINE/sweetfb_noconsole=1/sweetfb_noconsole=0}"
 fi
-# riva presents a 750x1334 iPhone 8 logical display, so it must not inherit
-# the native panel setting. The shared baseline above stays valid for the
-# santoni GPU boot-arg contract.
+# riva returns to the native 720x1280 panel: the iPhone X 1125x2436 scaling
+# experiment is disabled for CPU cost, and the rdar:45025538 banner is
+# accepted. The shared baseline above stays valid for the santoni GPU
+# boot-arg contract. Keep the display on only for console-debug runs.
 if [ "$DEVICE" = riva ]; then
-	CMDLINE="${CMDLINE/ sweetfb_native=1/}"
 	CMDLINE="${CMDLINE/sweetbattery=0/sweetbattery=1}"
-	CMDLINE="${CMDLINE/sweetfb_stayon=1/sweetfb_stayon=0}"
+	if [ "${SHIM_CONSOLE_DEBUG:-0}" != 1 ]; then
+		CMDLINE="${CMDLINE/sweetfb_stayon=1/sweetfb_stayon=0}"
+	fi
 fi
 # Always materialise the ADT. mkpayload needs it, and it is also the only way to
 # see exactly what the kernel will be told without a running device:
 #   python3 ../tools/adt.py dump "out/$DEVICE.adt"
-if [ "$DEVICE" = riva ]; then
-	python3 ../tools/mkadt.py "out/$DEVICE.adt" --device "$DEVICE"
-else
-	python3 ../tools/mkadt.py "out/$DEVICE.adt" --native --device "$DEVICE"
-fi
+python3 ../tools/mkadt.py "out/$DEVICE.adt" --native --device "$DEVICE"
 
 if [ -n "$PAYLOAD" ]; then
 	magic=$(python3 -c "import sys; f=open(sys.argv[1],'rb'); b=f.read(4); print(b.hex())" "$PAYLOAD" 2>/dev/null || true)
