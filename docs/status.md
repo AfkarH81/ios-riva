@@ -25,6 +25,15 @@ Last updated: 2026-12-20.
   now carries the known-good debug/native image (SHA-256
   `c26d312524850de2100e33a8d489324f3c7718d176850016791ea2681aa536bf`).
   Keyboard/typing remains to be verified.
+
+  Root cause of the native-panel status bar/keyboard mismatch (2026-12-21):
+  `tools/mkadt.py` hardcodes the `/product` node from **D22AP (iPhone X /
+  iPhone10,3)** for every device, so even the earlier 750x1334 "iPhone 8"
+  screen test still ran with the iPhone X product. A true 360x640 match
+  would use the **iPhone 8 Plus D21AP / iPhone10,2** product (DeviceTree
+  from the iPhone 8 Plus IPSW); likely fixes rdar/keyboard but drops the
+  iPhone X home bar. Waiting for the owner's go-ahead; test would be
+  `fastboot boot`, no flash.
 - **Setup:** Setup Assistant is skipped; the home screen and Settings are
   accessible. The first rootfs after touch (`1fbceef1...`) lacked the
   Setup-skip plists and stopped at "Apps & Data"; adding them fixed it.
