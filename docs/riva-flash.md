@@ -1,8 +1,10 @@
 # Running it on the Redmi 5A (riva)
 
 Everything here is written for a **2 GB / 16 GB riva with an unlocked
-bootloader**. Nothing in this document has been executed on riva hardware yet;
-it is the procedure the port was built for, in the order that fails cheapest.
+bootloader**. This procedure has been executed on riva hardware: iOS 16.7.16
+/ XNU 8796 boots and the touchscreen works. The final riva has a repartitioned
+`userdata` (p49, ~13.4 GiB); the stock ~10 GiB `userdata` is too small for the
+iOS 16 rootfs.
 
 Read [riva-port.md](riva-port.md) first for what was actually verified.
 
@@ -14,8 +16,8 @@ Read [riva-port.md](riva-port.md) first for what was actually verified.
 | Stock MIUI **fastboot** ROM for riva | The only trustworthy source of `images/boot.img`, which carries the board's device-tree table. Not the recovery-flashable zip. |
 | `adb`, `fastboot` | Host tools. |
 | Python 3, `clang`, `lld`, `llvm-objcopy/readelf/nm`, `cpio` | Building the shim locally, or use the CI job. |
-| A macOS-built XNU kernel | `.github/workflows/xnu.yml` on your fork produces it. Cannot be built on Linux. |
-| iPhone X (iPhone10,3) IPSW | The userland. Needed only from step 6. |
+| A macOS-built XNU kernel | `.github/workflows/xnu.yml` on your fork produces it. Cannot be built on Linux. The verified riva kernel is the FTS commit `e1e31ec` (`riva-kernel` branch). |
+| iPhone X (iPhone10,3) IPSW | The userland. Needed only from step 6. Supplied by the builder; not included here. |
 
 **Understand the risk.** This replaces the boot image and the `userdata`
 partition. `userdata` is your apps and photos. The steps below back it up
@@ -103,6 +105,12 @@ The job also fails loudly if any `santoni` bring-up patch was skipped, which is
 the failure mode you care about — a silently unapplied hunk produces a kernel
 that builds and does not boot.
 
+For riva's FT5346 touch, the verified cmdline selects the FTS protocol with
+`touchfts=1` (patch `0233`). For a visible debug console use
+`SHIM_CONSOLE_DEBUG=1`: that sets `sweetfb_noconsole=0` and keeps the GUI with
+the console **overlaid**. Do **not** add `sweetfb_console=1` for an overlay;
+that option keeps only the console and hides the GUI.
+
 ## 4. Build the boot image
 
 ```sh
@@ -115,7 +123,7 @@ Outputs in `shim/out/`:
 | --- | --- |
 | `Image` | the shim (payload and DTBs are not appended to it on this board) |
 | `riva.adt` | the Apple device tree the kernel will read |
-| `riva-shim-boot.img` | an Android boot image v0 -- **not bootable yet***, see below |
+| `riva-shim-boot.img` | an Android boot image v0 -- wrap it as below before booting |
 
 Then wrap it in the shape LK actually accepts. riva will not take a raw kernel
 with a DTB table: `dtb not found` for QCDT v1/v3, a bootloader crash into
@@ -129,7 +137,9 @@ python3 tools/mkgzimage.py shim/out/riva-shim-boot.img \
 
 `shim/out/riva-shim-gz.img` is the file to boot. On hardware it answers
 `Booting OKAY` and the shim runs; see [riva-boot-status.md](riva-boot-status.md)
-for the full table of what each other layout did.
+for the full table of what each other layout did. For the visible debug
+console, build with `DEVICE=riva SHIM_CONSOLE_DEBUG=1 bash shim/build.sh ...`
+and wrap the resulting shim as above.
 
 Inspect what the kernel will be told, before you trust it:
 
@@ -197,15 +207,28 @@ plus cryptexes will not fit in that. If `mkiosroot.sh` cannot produce an image
 smaller than your `userdata`, that is a hard stop for iOS 16 on this variant —
 see [ios12-plan.md](ios12-plan.md).
 
-Write it from recovery rather than with `fastboot flash userdata`, which needs
-the image to fit exactly:
+The riva used for the final boot has a repartitioned `userdata` p49 (~13.4
+GiB); the original ~10 GiB partition cannot hold the iOS 16 root. Confirm the
+partition size first. Write the rootfs from fastboot (this is destructive to
+`userdata`):
 
 ```sh
-adb push ios.img /sdcard/ios.img
-adb shell 'dd if=/sdcard/ios.img of=/dev/block/bootdevice/by-name/userdata bs=4M'
+fastboot -S 256M flash userdata ios.img
 ```
 
-Then `fastboot flash boot shim/out/riva-shim-boot.img` and reboot.
+Then load the boot image **without flashing the boot partition**:
+
+```sh
+fastboot boot shim/out/riva-shim-gz.img
+```
+
+Keep the boot partition stock. For the verified riva build the rootfs also
+carries a completed migration record (`LastSystemVersion=20H392` +
+`DMUserDataDisposition` + ByHost) and disables CommCenter jobs and
+`com.apple.CommCenter*.plist`; CommCenter crash-loops without baseband and
+blocks the UI. The exact final build is recorded in
+[status.md](status.md); the rootfs image and Apple/vendor inputs are not in
+this repository.
 
 ## 7. Getting the log when it does not boot
 
@@ -231,7 +254,7 @@ failed boot. `tools/gofile-upload.sh` uploads the log if you need to share it.
 | `segment outside physical memory` | kernel linked for a different `phys_base` | rebuild kernel; do not mix artifacts |
 | `ramdisk overlaps kernel memory` | payload too large for the 640 MiB window | kernel size vs `dram-size` |
 | Shim console, then a panic about a missing root | expected without step 6 | — |
-| Boots, but no touch | controller variant is GT911 at `0x5d`, not FT5306 at `0x38` | `SANTONI TOUCH:` probe line in the ring |
+| Boots, but no touch | FTS/FT5346 controller; needs `touchfts=1` and the FTS protocol | `SANTONI TOUCH:` probe line in the ring; `SWEET HID` touch events |
 | Boots, screen dark | panel/splash variant, or the ABL splash was not left lit | did MIUI's own boot logo ever show? |
 
 ## Where the risk actually is

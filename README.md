@@ -6,14 +6,21 @@ Qualcomm MSM8917 and Adreno 308 — a port of
 
 | Document | Contents |
 | --- | --- |
+| [status](status.md) | current verified result and limits |
+| [detailed status](docs/status.md) | exact build, touch, GPU/limits, provenance |
 | [riva port report](docs/riva-port.md) | what differs from santoni, what was changed, what is verified |
 | [running it on riva](docs/riva-flash.md) | backup, QCDT extraction, boot image, first boot, logs |
 | [boot status](docs/riva-boot-status.md) | what the real riva boots have reached and what stalled |
 | [iOS 12 plan](docs/ios12-plan.md) | why iOS 12 is a separate kernel chain, and what it costs |
+| [legal](docs/legal.md) | copyright, provenance, no-binary redistribution policy |
 
-> **Status: XNU boots on riva hardware. All four CPUs come up, `bsd_init`
-> reaches root setup, and the kernel loops at `vfs_mountroot` because the
-> HFS+ root and iOS userland are not installed yet.** Build the kernel with
+> **Status 2026-12-20: iOS 16.7.16 / XNU 8796 boots on the Redmi 5A
+> (`riva`), and the touchscreen works.** The iOS HFS+ root lives in the
+> repartitioned `userdata` p49; test images are loaded with `fastboot boot`
+> (RAM only), and the boot partition remains stock. The GPU is an Adreno 308
+> (A3xx); the inherited A505/A5xx GPU chain is disabled and A3xx acceleration
+> is not implemented yet. See [status](status.md) and
+> [detailed status](docs/status.md). Build the kernel with
 > `.github/workflows/xnu.yml` (macOS) and the boot image with
 > `.github/workflows/riva-image.yml` (Linux).
 
@@ -34,7 +41,11 @@ physical buttons. Development now includes an A505 submission path, owned GPU
 buffers, Mesa freedreno/IR3, an EAGL adapter and an explicitly enabled UI loader.
 Shader-driven iOS UI acceleration remains unproven on hardware.
 
-## Current status — 2026-11-11
+## Inherited santoni GPU status — 2026-11-11
+
+The table below is the santoni A505 GPU status inherited from ios-santoni.
+It is not a riva GPU result: riva is A308/A3xx and has no acceleration backend
+in this tree.
 
 | Area | Verified status |
 | --- | --- |
@@ -98,9 +109,11 @@ validation and keeps all software gates; it does not establish UI acceleration.
 | `shim/` | Boot shim and command-line recipe |
 | `resources/` | Vendor and reference implementations |
 
-The repository contains source and validation tools. Apple runtime files,
-device firmware and device captures are supplied separately. Reconstructed
-sources and build artifacts are not substitutes for numbered production patches.
+The repository contains source and validation tools. Apple runtime files, iOS
+rootfs/DMG/IPSW images, device firmware, vendor blobs, and device captures are
+not distributed here; they must be supplied separately by the builder.
+Reconstructed sources and build artifacts are not substitutes for numbered
+production patches.
 Inherited Sweet/Topaz patch and shim names remain because Santoni depends on
 that ordered source chain. Removing them would change the tested build.
 
@@ -133,3 +146,12 @@ by the controlled bring-up process.
 Source tests, binary models and CI validate software contracts. Hardware claims
 require identified device results; allocation, command markers and successful
 library linking do not establish shader pixels, UI performance or PAS acceptance.
+
+## Copyright and redistribution
+
+This repository contains build scripts, patches, tests, and documentation only.
+It does not contain Apple iOS binaries/frameworks, iOS rootfs/DMG/IPSW images,
+device firmware, vendor blobs, device dumps, serials/IMEI, or Apple screenshots.
+Builders must supply their own legally obtained Apple and vendor files. See
+[docs/legal.md](docs/legal.md) for the full provenance and redistribution
+statement.

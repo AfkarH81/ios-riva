@@ -1,0 +1,64 @@
+# riva status — verified build, limits, and provenance
+
+Last updated: 2026-12-20.
+
+## Verified on device
+
+- **Boot:** iOS 16.7.16 (20H392) / XNU 8796 boots on the Redmi 5A (`riva`,
+  MSM8917, 4× Cortex-A53, 2 GB RAM / 16 GB eMMC) with the iOS HFS+ root on the
+  repartitioned `userdata` p49.
+- **Touchscreen:** works. The riva panel uses a FocalTech FT5346; the FTS
+  protocol is selected with `touchfts=1` (patch
+  `0233-riva-touch-fts-ft5346.patch`). Touch data reaches `SWEET HID`.
+- **Boot mode:** the Android boot partition remains stock; test images are
+  loaded with `fastboot boot` (RAM only).
+- **Verified by the device owner** on 2026-12-20. No serial number or IMEI is
+  recorded in this repository.
+
+## Build used for the verified boot
+
+- kernel: FTS kernel from commit `e1e31ec` / branch `riva-kernel` (CI run
+  50512376603).
+- boot image: shim + FTS kernel + debug console overlay. The overlay is
+  `sweetfb_noconsole=0` **without** `sweetfb_console=1`; `sweetfb_console=1`
+  is console-only and hides the GUI.
+- rootfs: iOS 16.7.16 HFS+ image on p49 with:
+  - `LastSystemVersion=20H392` and
+    `DMUserDataDisposition={'SyntheticDidUpgrade': False, 'buildVersion': '20H392'}`
+    in `com.apple.migration.plist`, plus ByHost `LastSystemVersion` files;
+  - CommCenter launchd jobs and `com.apple.CommCenter*.plist` disabled (no
+    baseband; CommCenter otherwise crash-loops).
+- The rootfs image is a local build artifact and is not distributed here.
+
+## Not implemented / known limitations
+
+- **GPU acceleration:** the riva GPU is an Adreno 308 (A3xx). The inherited
+  XNU GPU code is santoni A505/A5xx and is disabled; an A3xx backend, A300
+  firmware, command processor and Mesa/freedreno A3xx userspace are not
+  implemented. The UI runs with CPU display rendering.
+- **AKS selectors:** `securityd sel 10` (wrap_key) and `profiled sel 31`
+  (get_configuration) still return unsupported; boot and touch work without
+  them. The riva kernel has AKS 35/101 support.
+- **FTS probe:** the initial probe can return -2 (count > 10 before the chip is
+  ready); the runtime loop still produces valid touch data. PMIC rails
+  L10/L5 may report -1. Probe retry/rail cleanup is pending.
+- **Rootfs reproducibility:** the migration-record and CommCenter edits were
+  applied to the rootfs image; build-tool defaults for these steps still need
+  to be made reproducible.
+- **iOS 12** is a separate, larger kernel chain; see
+  [ios12-plan.md](ios12-plan.md).
+
+## Logs and evidence
+
+Local boot rings and ring/serial captures are kept outside this repository
+(they can contain device-specific data). Public documentation records results
+only. The evidence for the final result is the owner's on-device verification.
+
+## Provenance and redistribution
+
+This repository contains source code, patches, tests, build scripts, and
+documentation. It does **not** contain Apple iOS binaries or frameworks, iOS
+root filesystems, `.dmg`/`.ipsw`/`.img` images, device firmware, vendor
+binaries, device dumps, serial numbers/IMEI, or Apple screenshots. Builders
+must supply their own legally obtained Apple and vendor files. See
+[legal.md](legal.md).

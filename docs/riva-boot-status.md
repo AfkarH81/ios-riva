@@ -190,3 +190,34 @@ The mockfs image tests exec/devfs/console without an iOS rootfs. The host
 currently lacks `apfs-fuse`, `mkfs.hfsplus` and `fsck.hfsplus`, and sudo asks
 for a password, so building an HFS+ root image here needs those tools or a
 prebuilt image.
+
+## 9. Final boot — iOS 16.7.16 on riva, touchscreen working (2026-12-20)
+
+**Verified on the phone by the owner: iOS 16.7.16 (20H392) / XNU 8796 boots
+and the touchscreen works.**
+
+What the verified boot used:
+
+- FTS kernel from commit `e1e31ec` (published on the `riva-kernel` branch);
+  FocalTech FT5346 selected with `touchfts=1` (patch `0233`).
+- iOS 16.7.16 HFS+ root on the repartitioned `userdata` p49.
+- Rootfs migration record:
+  `LastSystemVersion=20H392` plus
+  `DMUserDataDisposition={'SyntheticDidUpgrade': False, 'buildVersion': '20H392'}`
+  in `com.apple.migration.plist`, with ByHost `LastSystemVersion` files.
+- CommCenter launchd jobs and `com.apple.CommCenter*.plist` disabled. Without
+  this, CommCenter crash-loops (SIGSEGV) with no baseband and the boot does not
+  present the UI.
+- Debug overlay: `sweetfb_noconsole=0` **without** `sweetfb_console=1`; the
+  console text overlays the GUI. `sweetfb_console=1` is console-only and hides
+  the GUI.
+- Boot image loaded with `fastboot boot` (RAM only); the boot partition stays
+  stock.
+
+Touch: the FT5346 FTS reports reach `SWEET HID`; the initial probe can return
+-2 (count > 10 before the chip is ready) and the PMIC L10/L5 rails can report
+-1, but runtime touch works. The FTS probe/rail cleanup is still pending.
+
+The iOS rootfs image, Apple IPSW/DMG, and vendor firmware are local build
+inputs and are not in this repository. See [status.md](status.md) and
+[legal.md](legal.md).

@@ -1,7 +1,8 @@
 # riva port report — Redmi 5A (MSM8917) on the Sweet XNU chain
 
 ```
-status:  device layer ported; boots on hardware through bsd_autoconf; rootfs not yet
+status:  iOS 16.7.16 / XNU 8796 boots on hardware; touchscreen works;
+         GPU A308/A3xx not implemented; rootfs on userdata p49
 branch:  riva
 base:    531aeac (ios-santoni, santoni branch)
 target:  Xiaomi Redmi 5A, 2 GB / 16 GB (riva), MSM8917, Adreno 308
@@ -37,22 +38,25 @@ Only three things actually differ:
 | Difference | santoni | riva | Handled by |
 | --- | --- | --- | --- |
 | CPU array | 8× A53, clusters at `0x100` and `0x000` | 4× A53, cluster at `0x100` only | ADT `cpus` node + `cpus=4` |
-| Touch controller | FocalTech FT5435 (M06 report) | FT5306 (generic 33-byte report) | already firmware-detected in `0165` |
+| Touch controller | FocalTech FT5435 (M06 report) | FT5346 (FTS protocol, command 0x01, 62-byte report) | patch `0233`, selected by `touchfts=1` |
 | GPU | Adreno 505 | Adreno 308 | GPU path left disabled |
 
-The touch case deserves a note: `0165-santoni-physical-touch.patch` identifies
-the firmware (`0xa6`/`0xa8`, and the `0xbb` name register) and *then* chooses
-between the M06 packed report (`0xf9`) and the generic 33-byte report at
-`0x00`. It also reads five generic slots and tolerates the UP-only slots. That
-is exactly the FT5306 path, so no code change is needed — only recognition
-that the controller is a generation older than santoni's.
+The touch case deserves a note: the riva unit uses FT5346 and needs the FTS
+protocol, not the inherited generic 33-byte report at `0x00`.
+`0233-riva-touch-fts-ft5346.patch` reads command `0x01` (62 bytes, count at
+byte 1, points from byte 2, up to 10) when `touchfts=1`; the old generic/M06
+paths remain for other boards. The FT5346 firmware/model read uses `0xa6` /
+`0xa8`, as in `0165`.
 
 The GPU is a different piece of silicon with a different command processor and
 a different firmware blob. The whole A505 chain (patches `0180`–`0230`) is left
 in place because ripping 60 patches out of an ordered chain would change the
 tested build for no benefit, but nothing enables it: the boot command line
 carries no `santonigpu*` argument, so the GPU stays in mode 0 (disabled). The
-riva build also skips the A505 host contracts (see *Verification*).
+riva build also skips the A505 host contracts (see *Verification*). Riva's GPU
+is Adreno 308 (A3xx); an A3xx backend, A300 firmware, command processor and
+Mesa/freedreno A3xx userspace are not implemented yet. The UI uses CPU display
+rendering.
 
 ## Changes in this branch
 
@@ -68,6 +72,8 @@ riva build also skips the A505 host contracts (see *Verification*).
 | `tests/test_santoni_startup_publication.c` | Annotated a fixture that only the santoni-specific branch reads (`-Wunused-but-set-global` on clang ≥ 19). |
 | `tests/test_santoni_gpu_mock.c` | `aligned_alloc` instead of `posix_memalign`, and a guarded `_POSIX_C_SOURCE`: the file is `#include`d after system headers, where the POSIX macro is already fixed. |
 | `.github/workflows/riva-image.yml` | New Linux job: builds the shim, ADT and boot.img, asserts the packaged header (load address, `cpus=`, board label) and uploads the artefacts. |
+| `xnu/patches/0233-riva-touch-fts-ft5346.patch` | FT5346 FTS protocol: read command `0x01`, 62-byte report, selected by `touchfts=1`. |
+| `shim/build.sh` | `SHIM_CONSOLE_DEBUG=1` selects the visible console (`sweetfb_noconsole=0`); overlay only, not `sweetfb_console=1`. |
 
 ### The CPU change, precisely
 
@@ -101,15 +107,16 @@ Run on this Linux host (Arch, clang 23, Python 3.14):
 | ADT size / CPU nodes | riva 7292 B / 4 CPUs; santoni 10536 B / 8 CPUs (unchanged) |
 | `tools/extract_qcdt.py` | finds and validates a synthetic QCDT; refuses an image without one |
 
-Not verified here, and required before any claim about the phone:
+Hardware verification (2026-12-20):
 
-1. **The kernel has never been compiled for riva.** XNU needs macOS + Xcode 16;
-   `.github/workflows/xnu.yml` builds it on `macos-15` with `MACHINE_CONFIG`.
-   No `riva` machine config exists — and none is needed, because riva uses the
-   same `SANTONI` board config (Cortex-A53, ARMv8.0, no PAN/PAC). The CI job is
-   unchanged; only the ADT and command line are per-board.
-2. **Nothing has run on the phone.** Every riva statement above is a source or
-   host result. It is a port, not a bring-up result.
+1. **The kernel has been compiled for riva** by `.github/workflows/xnu.yml`
+   (`macos-15`, `MACHINE_CONFIG=SANTONI`; the riva ADT and command line are
+   per-board). The FTS kernel is commit `e1e31ec` / branch `riva-kernel`.
+2. **The phone boots iOS 16.7.16 / XNU 8796 and the touchscreen works**, with
+   the rootfs on userdata p49 (see [riva-boot-status.md](riva-boot-status.md)
+   section 9 and [status.md](status.md)).
+3. GPU acceleration (A308/A3xx) is **not** verified; the A505 chain stays
+   disabled.
 
 ## Open risks
 
@@ -138,7 +145,7 @@ kernel tree is still worth having for three things mainline cannot answer:
 
 ## Hardware status
 
-The first hardware boots are recorded in
-[riva-boot-status.md](riva-boot-status.md).  At this point all four CPUs start
-and XNU reaches `bsd_autoconf`; the eMMC root and iPhone X userland are not
-installed yet.
+The hardware boots are recorded in [riva-boot-status.md](riva-boot-status.md).
+The final verified state is iOS 16.7.16 / XNU 8796 booted with touchscreen
+working and the rootfs on userdata p49 (2026-12-20). GPU A308/A3xx acceleration
+is still not implemented.
