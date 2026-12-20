@@ -145,6 +145,13 @@ Last updated: 2026-12-20.
   **PRI_MI2S_RX/TERT_MI2S_TX**; codec sequences are `msm8953-wcd`; the riva
   DTS has `qcom,msm-spk-ext-pa = <&tlmm 124 0>`. Mainline kernel drivers are
   `lpass` + `qdsp6` (ADSP) + codec drivers.
+
+  Hackios audio source restored from the `/tmp` archive (commit af2c289):
+  `components/audio/audio_plugin.c` (AudioServerPlugIn HAL),
+  `drivers/board/audio.c` (`/dev/hakios-audio`), `sound.c`, `speaker.c`,
+  `adsp.c`, `guard.c`, `mic.c` and `include/board/audio.h`. Next audio step
+  is porting the `/dev/hakios-audio` device and HAL plugin, then the riva
+  LPASS/ADSP/PM8937-codec speaker sink.
 - **Battery/charging and backlight:** drivers are in the kernel (BQ27426 +
   BQ25601 on i2c-5 GPIO18/19, patch `0235`; PM8937 LPG PWM backlight, patch
   `0236`) and pass CI, but are not yet verified on the device.

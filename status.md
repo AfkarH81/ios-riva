@@ -41,7 +41,9 @@ scaling is disabled for CPU cost and the rdar:45025538 banner is accepted.**
   wiki riva page reports **audio works** and
   **3D acceleration works** on mainline (`msm89x7-mainline`,
   `linux-postmarketos-qcom-msm89x7`, `device-qcom-msm89x7`); hackios audio
-  remains the closest iOS HAL reference.
+  remains the closest iOS HAL reference (source checkout af2c289 restored in
+  `/tmp`, including `/dev/hakios-audio`, `sound.c`, `speaker.c`, `adsp.c`
+  and the AudioServerPlugIn plugin).
 - Debug-console image (2026-12-21): native 720x1280/2 + kernel 0236 + console
   overlay with `sweetfb_stayon=1`, built/wrapped as
   `ios16-work/images/riva-shim-ios16-native-flood.img` (SHA-256 `c7186274...`);
