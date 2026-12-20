@@ -131,7 +131,7 @@ def build(seed=None, qemu=False, native=False, device=None):
         # MobileGestalt's screen class: display-scale (u32, default 0) comes
         # from /chosen, the pixel size from IOMobileFramebuffer.
         # Santoni 720x1280 @2x = 360x640 points.
-        ('display-scale', u32(2)),
+        ('display-scale', u32(3)),
         # XNU derives IOPlatformUUID (gethostuuid) from these on arm; without
         # them CFPreferences cannot use kCFPreferencesCurrentHost (no ByHost
         # files), so e.g. DataMigration never records LastSystemVersion and
@@ -227,8 +227,8 @@ def build(seed=None, qemu=False, native=False, device=None):
             ph(),
             ('device_type', cstr('display-subsystem')),
             ('compatible', cstr('sweet,display')),
-            ('canvas-width', u32(720 if native else 750)),
-            ('canvas-height', u32(1280 if native else 1334)),
+            ('canvas-width', u32(720 if native else 1125)),
+            ('canvas-height', u32(1280 if native else 2436)),
         ])])
 
     fbcon = node('sweet-fbcon', [

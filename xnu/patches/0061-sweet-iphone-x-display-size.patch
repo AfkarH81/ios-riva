@@ -5,17 +5,17 @@
  #define SWEET_FB_NOTIFY_VSYNC           5
  #define SWEET_FB_VSYNC_US               16667
 -#define SWEET_FB_DOT_PITCH              395     /* ppi, 6.67" 1080x2400 */
-+#define SWEET_FB_DOT_PITCH              326     /* ppi, as the iPhone 8 panel */
++#define SWEET_FB_DOT_PITCH              458     /* ppi, as the iPhone X panel */
 +/*
 + * The iOS userland only has status bar / layout data for real iPhone
 + * screens (UIKit: "No status bar visual provider for screen", the red
 + * rdar://45025538 bar for 360x800 points). The display is therefore
-+ * presented as the iPhone 8 panel, 750x1334 (375x667 points @2x), and the
-+ * centered 720x1280 part of it is shown on the 720x1280 panel.
++ * presented as the iPhone X panel, 1125x2436 (375x812 points @3x), and the
++ * scaled full frame is shown on the 720x1280 panel.
 + * Boot-arg sweetfb_native=1 presents the real panel size instead.
 + */
-+#define SWEET_FB_LOGICAL_W              750
-+#define SWEET_FB_LOGICAL_H              1334
++#define SWEET_FB_LOGICAL_W              1125
++#define SWEET_FB_LOGICAL_H              2436
  #define SWEET_FB_FORMAT_BGRA            0x42475241
  
  class IOMobileFramebuffer : public IOService {
