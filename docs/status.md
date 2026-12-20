@@ -74,7 +74,9 @@ Last updated: 2026-12-20.
   `sweetbattery=1`. Wrapped as
   `ios16-work/images/riva-shim-ios16-native-flood.img` (35,663,872 B, SHA-256
   `c71862746fdc9c475f7f9cca313ac6b3f31fed5d1949f495d052a1761de91670`); host
-  tests still finishing; not yet booted.
+  tests initially failed only because local `jq` was missing from PATH
+  (`test_gofile_upload`); after restoring `jq` those tests pass 5/5. Not yet
+  booted.
 
 - Later display/battery work (2026-12-20): the verified scaled-display kernel
   is from commit `2236ea0` / `riva-kernel` `68ac023`; the debug-flood image
