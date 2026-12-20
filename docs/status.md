@@ -95,7 +95,7 @@ Last updated: 2026-12-20.
   0236 built/wrapped as
   `ios16-work/images/riva-shim-ios16-iphone8plus.img` (35,663,872 B, SHA-256
   dcda630bcfa866a367fe3ba01441030a868321708f4736b2454e01cfa6357600);
-  host tests still running; not yet booted. The iPhone X home bar would
+  host tests passed (`BUILD_RC=0`); not yet booted. The iPhone X home bar would
   disappear; keyboard/rdar should improve. Test via `fastboot boot`.
 
 - Later display/battery work (2026-12-20): the verified scaled-display kernel
