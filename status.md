@@ -37,6 +37,10 @@ scaling is disabled for CPU cost and the rdar:45025538 banner is accepted.**
 - Audio/speaker: not implemented; riva uses `int_codec` + external speaker
   amplifier GPIO124 (the postmarketOS MSM89x7 page was unreachable; hackios
   audio is the closest iOS integration reference).
+- Debug-console image (2026-12-21): native 720x1280/2 + kernel 0236 + console
+  overlay with `sweetfb_stayon=1`, built/wrapped as
+  `ios16-work/images/riva-shim-ios16-native-flood.img` (SHA-256 `c7186274...`);
+  host tests still finishing; not yet booted.
 - GPU: riva is Adreno 308 (A3xx). The inherited A505/A5xx GPU chain stays
   disabled; `a300_pfp.fw`/`a300_pm4.fw` are available locally, but A3xx
   acceleration is not implemented yet.

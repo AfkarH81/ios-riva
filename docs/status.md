@@ -68,6 +68,14 @@ Last updated: 2026-12-20.
   rebooted into debug/native. On-device verification of the full app set is
   pending.
 
+- Native debug-console image (2026-12-21): kernel 0236 (`bd225ab`), native
+  720x1280/2 (`--native`, display-scale 2), `SHIM_CONSOLE_DEBUG=1` (console
+  overlay), `sweetfb_stayon=1` (display stays on for the log),
+  `sweetbattery=1`. Wrapped as
+  `ios16-work/images/riva-shim-ios16-native-flood.img` (35,663,872 B, SHA-256
+  `c71862746fdc9c475f7f9cca313ac6b3f31fed5d1949f495d052a1761de91670`); host
+  tests still finishing; not yet booted.
+
 - Later display/battery work (2026-12-20): the verified scaled-display kernel
   is from commit `2236ea0` / `riva-kernel` `68ac023`; the debug-flood image
   on the boot partition uses kernel `68b702d` with `SHIM_CONSOLE_DEBUG=1`.
