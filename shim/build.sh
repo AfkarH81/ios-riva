@@ -68,14 +68,14 @@ RAMDISK="out/ramdisk.bin"
 # switches (the driver C files keep the santoni_ prefix on every board of this
 # family), not a board check. Only CPUS and the trailing board label are
 # target-specific here.
-CMDLINE="debug=0x14e serial=3 disable_kprintf_output=0 sweetfb_native=1 sweetfb_noconsole=1 sweetfb_hz=30 sweetlog=1 sweetfb_stayon=1 sweethidtest=0 touchfts=1 santoni_varfix=1 cpus=$CPUS sweetcpufreq=0 sweetbattery=0 rd=emmcroot0 emmcrw=1 rootrw=1 unentitled_ios_sim_launch=1 launchd_unsecure_cache=1 wdt=-1 wdt_test=no_user_checkin ignition_level=1 -v keepsyms=1 $DEVICE"
+CMDLINE="debug=0x14e serial=3 disable_kprintf_output=0 sweetfb_noconsole=1 sweetfb_hz=30 sweetlog=1 sweetfb_stayon=1 sweethidtest=0 touchfts=1 santoni_varfix=1 cpus=$CPUS sweetcpufreq=0 sweetbattery=0 rd=emmcroot0 emmcrw=1 rootrw=1 unentitled_ios_sim_launch=1 launchd_unsecure_cache=1 wdt=-1 wdt_test=no_user_checkin ignition_level=1 -v keepsyms=1 $DEVICE"
 if [ "${SHIM_CONSOLE_DEBUG:-0}" = 1 ]; then
 	CMDLINE="${CMDLINE/sweetfb_noconsole=1/sweetfb_noconsole=0}"
 fi
 # Always materialise the ADT. mkpayload needs it, and it is also the only way to
 # see exactly what the kernel will be told without a running device:
 #   python3 ../tools/adt.py dump "out/$DEVICE.adt"
-python3 ../tools/mkadt.py "out/$DEVICE.adt" --native --device "$DEVICE"
+python3 ../tools/mkadt.py "out/$DEVICE.adt" --device "$DEVICE"
 
 if [ -n "$PAYLOAD" ]; then
 	magic=$(python3 -c "import sys; f=open(sys.argv[1],'rb'); b=f.read(4); print(b.hex())" "$PAYLOAD" 2>/dev/null || true)

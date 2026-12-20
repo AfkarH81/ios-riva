@@ -227,8 +227,8 @@ def build(seed=None, qemu=False, native=False, device=None):
             ph(),
             ('device_type', cstr('display-subsystem')),
             ('compatible', cstr('sweet,display')),
-            ('canvas-width', u32(720 if native else 1125)),
-            ('canvas-height', u32(1280 if native else 2436)),
+            ('canvas-width', u32(720 if native else 750)),
+            ('canvas-height', u32(1280 if native else 1334)),
         ])])
 
     fbcon = node('sweet-fbcon', [
