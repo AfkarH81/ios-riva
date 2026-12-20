@@ -5,7 +5,10 @@ works. The native 720x1280/2 display is restored; the iPhone X 1125x2436
 scaling is disabled for CPU cost and the rdar:45025538 banner is accepted.**
 
 - Rootfs: iOS 16.7.16 HFS+ image on the repartitioned `userdata` p49. The root
-  image is not distributed in this repository.
+  image is not distributed in this repository. All 32 built-in apps are now
+  staged into `/Applications` and the SpringBoard setup gate is closed
+  (`SetupDone`), so home should show the full app set; rootfs image SHA-256
+  `5c8c6592...`, reflashed 2026-12-21; on-device verification pending.
 - Boot: the boot partition now carries the known-good debug/native image
   (native 720x1280/2; flashed 2026-12-20 with the owner's authorization;
   the stock boot backup is kept locally). The native 0236 image (battery +

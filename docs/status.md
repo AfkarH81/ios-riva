@@ -56,6 +56,18 @@ Last updated: 2026-12-20.
     MCForceShowCloudConfigurationUI off).
 - The rootfs image is a local build artifact and is not distributed here.
 
+- Built-in apps (2026-12-21): `/Applications` originally held only the six
+  base apps plus services; the 32 built-in apps were in
+  `/private/var/staged_system_apps` (matching 32
+  `/System/Library/AppPlaceholders`). Copied them to `/Applications` (owner
+  0:80) and added `SetupDone`/`SetupFinishedAllSteps`/`SetupVersion` to
+  `com.apple.springboard` (previously only `com.apple.purplebuddy` had them).
+  Rootfs image SHA-256
+  `5c8c6592b744b031677d84efd65c9c341026fb6f5c42317d371c5563e6bf49ed`;
+  reflashed to userdata p49 (49/49 sparse chunks, 856.8 s, exit 0) and
+  rebooted into debug/native. On-device verification of the full app set is
+  pending.
+
 - Later display/battery work (2026-12-20): the verified scaled-display kernel
   is from commit `2236ea0` / `riva-kernel` `68ac023`; the debug-flood image
   on the boot partition uses kernel `68b702d` with `SHIM_CONSOLE_DEBUG=1`.
