@@ -226,7 +226,11 @@ Keep the boot partition stock. For the verified riva build the rootfs also
 carries a completed migration record (`LastSystemVersion=20H392` +
 `DMUserDataDisposition` + ByHost) and disables CommCenter jobs and
 `com.apple.CommCenter*.plist`; CommCenter crash-loops without baseband and
-blocks the UI. The exact final build is recorded in
+blocks the UI. It also carries the Setup-skip plists
+(`com.apple.purplebuddy`, `.notbackedup`, `managedconfiguration.notbackedup`,
+`springboard`) so the first boot reaches home/Settings instead of stopping at
+"Apps & Data". The front capacitive Menu/Home/Back keys have no function; use
+the side buttons (Power/Volume). The exact final build is recorded in
 [status.md](status.md); the rootfs image and Apple/vendor inputs are not in
 this repository.
 

@@ -221,3 +221,14 @@ Touch: the FT5346 FTS reports reach `SWEET HID`; the initial probe can return
 The iOS rootfs image, Apple IPSW/DMG, and vendor firmware are local build
 inputs and are not in this repository. See [status.md](status.md) and
 [legal.md](legal.md).
+
+### Setup Assistant follow-up
+
+The first rootfs after touch (`1fbceef1`) still stopped in Setup Assistant at
+"Apps & Data": it lacked the Setup-skip plists. Adding
+`com.apple.purplebuddy`, `com.apple.purplebuddy.notbackedup`,
+`com.apple.managedconfiguration.notbackedup`, and `com.apple.springboard`
+(rootfs `46a6dd4b`) skipped Setup; the home screen and Settings are accessible
+(2026-12-20). The front capacitive Menu/Home/Back keys have no function; the
+side buttons (Power/Volume) are the supported input path, with final iOS
+lock/wake and volume verification pending.

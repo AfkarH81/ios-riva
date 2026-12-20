@@ -1,8 +1,10 @@
 # riva port report — Redmi 5A (MSM8917) on the Sweet XNU chain
 
 ```
-status:  iOS 16.7.16 / XNU 8796 boots on hardware; touchscreen works;
-         GPU A308/A3xx not implemented; rootfs on userdata p49
+status:  iOS 16.7.16 / XNU 8796 boots on hardware; touchscreen works; Setup
+         skipped to home/Settings; side buttons (Power/Volume) supported,
+         front capacitive keys not functional; GPU A308/A3xx not implemented;
+         rootfs on userdata p49
 branch:  riva
 base:    531aeac (ios-santoni, santoni branch)
 target:  Xiaomi Redmi 5A, 2 GB / 16 GB (riva), MSM8917, Adreno 308
@@ -147,5 +149,7 @@ kernel tree is still worth having for three things mainline cannot answer:
 
 The hardware boots are recorded in [riva-boot-status.md](riva-boot-status.md).
 The final verified state is iOS 16.7.16 / XNU 8796 booted with touchscreen
-working and the rootfs on userdata p49 (2026-12-20). GPU A308/A3xx acceleration
-is still not implemented.
+working, Setup Assistant skipped to the home screen/Settings, and the rootfs on
+userdata p49 (2026-12-20). The front capacitive Menu/Home/Back keys have no
+function; side buttons (Power/Volume) are the supported path. GPU A308/A3xx
+acceleration is still not implemented.

@@ -15,11 +15,14 @@ Qualcomm MSM8917 and Adreno 308 — a port of
 | [legal](docs/legal.md) | copyright, provenance, no-binary redistribution policy |
 
 > **Status 2026-12-20: iOS 16.7.16 / XNU 8796 boots on the Redmi 5A
-> (`riva`), and the touchscreen works.** The iOS HFS+ root lives in the
-> repartitioned `userdata` p49; test images are loaded with `fastboot boot`
-> (RAM only), and the boot partition remains stock. The GPU is an Adreno 308
-> (A3xx); the inherited A505/A5xx GPU chain is disabled and A3xx acceleration
-> is not implemented yet. See [status](status.md) and
+> (`riva`), the touchscreen works, and Setup Assistant is skipped to the
+> home screen/Settings.** The iOS HFS+ root lives in the repartitioned
+> `userdata` p49; test images are loaded with `fastboot boot` (RAM only), and
+> the boot partition remains stock. Side buttons (Power/Volume) are the
+> supported input path; the front capacitive Menu/Home/Back keys have no
+> function. The GPU is an Adreno 308 (A3xx); the inherited A505/A5xx GPU chain
+> is disabled and A3xx acceleration is not implemented yet. See
+> [status](status.md) and
 > [detailed status](docs/status.md). Build the kernel with
 > `.github/workflows/xnu.yml` (macOS) and the boot image with
 > `.github/workflows/riva-image.yml` (Linux).

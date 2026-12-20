@@ -10,6 +10,9 @@ Last updated: 2026-12-20.
 - **Touchscreen:** works. The riva panel uses a FocalTech FT5346; the FTS
   protocol is selected with `touchfts=1` (patch
   `0233-riva-touch-fts-ft5346.patch`). Touch data reaches `SWEET HID`.
+- **Setup:** Setup Assistant is skipped; the home screen and Settings are
+  accessible. The first rootfs after touch (`1fbceef1...`) lacked the
+  Setup-skip plists and stopped at "Apps & Data"; adding them fixed it.
 - **Boot mode:** the Android boot partition remains stock; test images are
   loaded with `fastboot boot` (RAM only).
 - **Verified by the device owner** on 2026-12-20. No serial number or IMEI is
@@ -28,7 +31,22 @@ Last updated: 2026-12-20.
     in `com.apple.migration.plist`, plus ByHost `LastSystemVersion` files;
   - CommCenter launchd jobs and `com.apple.CommCenter*.plist` disabled (no
     baseband; CommCenter otherwise crash-loops).
+  - Setup-skip plists: `com.apple.purplebuddy`, `com.apple.purplebuddy.notbackedup`,
+    `com.apple.managedconfiguration.notbackedup`, `com.apple.springboard`
+    (SetupDone/SetupFinishedAllSteps, mini-buddy flags off, BKNoWatchdogs,
+    MCForceShowCloudConfigurationUI off).
 - The rootfs image is a local build artifact and is not distributed here.
+
+## Input
+
+- **Touchscreen:** FT5346 via FTS; verified.
+- **Side buttons:** Power, Volume Up and Volume Down are the supported path.
+  The inherited PM8937 PON / TLMM GPIO91 button driver is present and its
+  `SANTONI KEYS` + `SWEET HID` (`0x30`, `0xe9`, `0xea`) events appear in logs;
+  final iOS lock/wake and volume behavior is still to be verified on the phone.
+- **Front capacitive keys:** the Menu/Home/Back buttons have no function in
+  this port. The riva DTS has `focaltech,have-key` but no key coordinates/key
+  map, and the XNU FTS patch does not implement touch keys.
 
 ## Not implemented / known limitations
 
@@ -45,6 +63,8 @@ Last updated: 2026-12-20.
 - **Rootfs reproducibility:** the migration-record and CommCenter edits were
   applied to the rootfs image; build-tool defaults for these steps still need
   to be made reproducible.
+- **Buttons:** the front capacitive Menu/Home/Back keys are not functional;
+  side-button UI behavior remains to be verified.
 - **iOS 12** is a separate, larger kernel chain; see
   [ios12-plan.md](ios12-plan.md).
 

@@ -8,6 +8,10 @@ works.**
 - Boot: RAM-only `fastboot boot`; the boot partition remains stock.
 - Touch: FocalTech FT5346 via the FTS protocol (`touchfts=1`, patch 0233);
   touch events reach `SWEET HID`.
+- Setup: Setup Assistant is skipped; the home screen and Settings are
+  accessible (rootfs with Setup-skip plists).
+- Buttons: side buttons (Power, Volume Up/Down) are the supported path; the
+  front capacitive Menu/Home/Back keys have no function in this port.
 - GPU: riva is Adreno 308 (A3xx). The inherited A505/A5xx GPU chain stays
   disabled; A3xx acceleration is not implemented yet.
 - No Apple iOS binaries, rootfs/DMG/IPSW images, firmware/vendor blobs, device
