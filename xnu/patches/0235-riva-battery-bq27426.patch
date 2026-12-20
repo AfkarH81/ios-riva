@@ -1,0 +1,307 @@
+--- a/iokit/Kernel/arm/SweetBattery.cpp
++++ b/iokit/Kernel/arm/SweetBattery.cpp
+@@ -32,12 +32,16 @@
+ 	IOTimerEventSource *fTimer;
+ 	bool fTimerAdded, fRunning, fReal;
+ 	int fLastMode;
++	unsigned fDesignCapacity;
+ 	void putNumber(const char *key, UInt32 value);
+ 	void putBool(const char *key, bool value);
+ 	void publish(unsigned percent, unsigned mv, int ma, bool external,
+ 	    bool capable, bool charging, bool full, bool measured, bool currentValid);
+ 	void poll(void);
+ 	bool pollTopaz(void);
++#if defined(ARM64_BOARD_CONFIG_SANTONI)
++	bool pollRiva(void);
++#endif
+ 	static void timerFired(OSObject *owner, IOTimerEventSource *sender);
+ 	static IOReturn stopPolling(OSObject *owner, void *, void *, void *, void *);
+ 	static bool readWord(unsigned address, uint16_t *value);
+@@ -77,6 +81,7 @@
+ 		}
+ 	}
+ 	fLastMode = -1;
++	fDesignCapacity = 5020;
+ 	return true;
+ }
+ 
+@@ -106,11 +111,11 @@
+ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
+     bool capable, bool charging, bool full, bool measured, bool currentValid)
+ {
+-	/* Use consistent mAh units (DT nominal=5020). powerd computes C*100/M. */
+-	const unsigned capacity = (5020u * percent + 50u) / 100u;
++	/* Use consistent mAh units. powerd computes C*100/M. */
++	const unsigned capacity = (fDesignCapacity * percent + 50u) / 100u;
+ 	setBatteryInstalled(true);
+ 	setCurrentCapacity(capacity);
+-	setMaxCapacity(5020);
++	setMaxCapacity(fDesignCapacity);
+ 	setExternalConnected(external);
+ 	setExternalChargeCapable(capable);
+ 	setIsCharging(charging);
+@@ -124,8 +129,8 @@
+ 	putBool("FullyCharged", full);
+ 	putBool("AppleRawExternalConnected", external);
+ 	putNumber("AppleRawCurrentCapacity", capacity);
+-	putNumber("AppleRawMaxCapacity", 5020);
+-	putNumber("DesignCapacity", 5020);
++	putNumber("AppleRawMaxCapacity", fDesignCapacity);
++	putNumber("DesignCapacity", fDesignCapacity);
+ 	putNumber("InstantAmperage", (UInt32)ma);
+ 	/* iOS battery convention: centidegrees C; fixed 25 C, NOT measured. */
+ 	putNumber("Temperature", 2500);
+@@ -142,7 +147,7 @@
+ 		const char *keys[] = {kIOBatteryCurrentChargeKey, kIOBatteryCapacityKey,
+ 		    kIOBatteryVoltageKey, kIOBatteryAmperageKey, kIOBatteryCycleCountKey,
+ 		    kIOBatteryFlagsKey};
+-		UInt32 values[] = {capacity, 5020, mv, (UInt32)ma, 0,
++		UInt32 values[] = {capacity, fDesignCapacity, mv, (UInt32)ma, 0,
+ 		    (UInt32)(kIOBatteryInstalled | (external ? kIOBatteryChargerConnect : 0) |
+ 		    (charging ? kIOBatteryCharge : 0))};
+ 		for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+@@ -257,12 +262,77 @@
+ 	return true;
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SANTONI)
++/*
++ * riva: BQ27426 gauge at 0x55 and BQ25601 charger at 0x6b on i2c-5.
++ * Both sit on GPIO18/19; sweet_i2c1.c now maps that bus and bit-bangs it.
++ * The gauge is little-endian (bq27xxx map): SOC 0x1c, voltage 0x04,
++ * average current 0x10. The charger status 0x08 gives VBUS and CHRG_STAT.
++ */
++bool
++SweetBattery::pollRiva(void)
++{
++	uint8_t v[2], status = 0;
++	int soc, mv, raw, ma = 0;
++	if (sweet_i2c1_read(0x55, 0x1c, v, 2) != 0) {
++		return false;
++	}
++	soc = (int)(v[0] | ((uint16_t)v[1] << 8));
++	if (soc < 0 || soc > 100) {
++		return false;
++	}
++	if (sweet_i2c1_read(0x55, 0x04, v, 2) != 0) {
++		return false;
++	}
++	mv = (int)(v[0] | ((uint16_t)v[1] << 8));
++	if (mv < 2800 || mv > 4600) {
++		return false;
++	}
++	bool external = false, capable = false, charging = false, full = false;
++	if (sweet_i2c1_read(0x6b, 0x08, &status, 1) == 0) {
++		unsigned vbus = (status >> 5) & 7u;
++		unsigned chrg = (status >> 3) & 3u;
++		external = vbus != 0 && vbus != 7;
++		capable = external;
++		charging = external && (chrg == 1 || chrg == 2);
++		full = external && chrg == 3;
++	}
++	if (sweet_i2c1_read(0x55, 0x10, v, 2) == 0) {
++		raw = (int)(v[0] | ((uint16_t)v[1] << 8));
++		if (raw & 0x8000) {
++			raw -= 0x10000;
++		}
++		ma = -raw; /* BQ27426 current is negative while charging. */
++	}
++	if (!external && ma > 50) {
++		external = capable = charging = true;
++	}
++	if (soc >= 100 && charging) {
++		full = true;
++	}
++	fDesignCapacity = 3000; /* riva: 3000 mAh design; BQ27426 learns ~2662 */
++	publish((unsigned)soc, (unsigned)mv, ma, external, capable, charging, full, true, true);
++	static unsigned logs;
++	if (logs++ % 20 == 0) {
++		IOLog("SWEET BATTERY: riva %d%% %dmV %dmA external=%d charging=%d full=%d status=%#x\n",
++		    soc, mv, ma, external, charging, full, status);
++	}
++	return true;
++}
++#endif
++
+ void
+ SweetBattery::poll(void)
+ {
++#if defined(ARM64_BOARD_CONFIG_SANTONI)
++	if (fReal && pollRiva()) {
++		return;
++	}
++#else
+ 	if (fReal && pollTopaz()) {
+ 		return;
+ 	}
++#endif
+ 	if (fReal) {
+ 		publish(100, 4200, 0, true, true, false, true, false, false);
+ 		return;
+--- a/bsd/dev/sweet_i2c1.c
++++ b/bsd/dev/sweet_i2c1.c
+@@ -56,17 +56,161 @@
+  * fallback until a real MSM8937 gauge driver exists.
+  */
+ #if defined(ARM64_BOARD_CONFIG_SANTONI)
++#define RIVA_BATT_TLMM_PA	0x01000000UL
++#define RIVA_BATT_TLMM_SIZE	0x00060000UL
++#define RIVA_BATT_SDA		18
++#define RIVA_BATT_SCL		19
++#define RIVA_TLMM_PULL_UP	0x03u
++#define RIVA_TLMM_OE		(1u << 9)
++
++static vm_offset_t riva_batt_tlmm;
++
++static inline uint32_t
++riva_tlmm_io_read(vm_offset_t tlmm, uint32_t pin)
++{
++	return *(volatile uint32_t *)(tlmm + pin * 0x1000UL + 0x04);
++}
++
++static inline void
++riva_gpio_in(vm_offset_t tlmm, uint32_t pin)
++{
++	*(volatile uint32_t *)(tlmm + pin * 0x1000UL) = RIVA_TLMM_PULL_UP;
++	__asm__ volatile("dmb ish" ::: "memory");
++}
++
++static inline void
++riva_gpio_out_low(vm_offset_t tlmm, uint32_t pin)
++{
++	vm_offset_t reg = tlmm + pin * 0x1000UL;
++	*(volatile uint32_t *)(reg + 0x04) = 0;
++	__asm__ volatile("dmb ish" ::: "memory");
++	*(volatile uint32_t *)reg = RIVA_TLMM_OE;
++	__asm__ volatile("dmb ish" ::: "memory");
++}
++
++static inline int
++riva_gpio_get(vm_offset_t tlmm, uint32_t pin)
++{
++	return (int)(riva_tlmm_io_read(tlmm, pin) & 1u);
++}
++
++static void
++riva_i2c_start(vm_offset_t tlmm)
++{
++	riva_gpio_in(tlmm, RIVA_BATT_SDA);
++	riva_gpio_in(tlmm, RIVA_BATT_SCL);
++	delay(5);
++	riva_gpio_out_low(tlmm, RIVA_BATT_SDA);
++	delay(5);
++	riva_gpio_out_low(tlmm, RIVA_BATT_SCL);
++	delay(5);
++}
++
++static void
++riva_i2c_stop(vm_offset_t tlmm)
++{
++	riva_gpio_out_low(tlmm, RIVA_BATT_SDA);
++	delay(5);
++	riva_gpio_in(tlmm, RIVA_BATT_SCL);
++	delay(5);
++	riva_gpio_in(tlmm, RIVA_BATT_SDA);
++	delay(5);
++}
++
++static bool
++riva_i2c_write(vm_offset_t tlmm, uint8_t byte)
++{
++	for (int i = 7; i >= 0; i--) {
++		if ((byte >> i) & 1) {
++			riva_gpio_in(tlmm, RIVA_BATT_SDA);
++		} else {
++			riva_gpio_out_low(tlmm, RIVA_BATT_SDA);
++		}
++		delay(3);
++		riva_gpio_in(tlmm, RIVA_BATT_SCL);
++		delay(3);
++		riva_gpio_out_low(tlmm, RIVA_BATT_SCL);
++		delay(3);
++	}
++	riva_gpio_in(tlmm, RIVA_BATT_SDA);
++	delay(3);
++	riva_gpio_in(tlmm, RIVA_BATT_SCL);
++	delay(3);
++	bool ack = (riva_gpio_get(tlmm, RIVA_BATT_SDA) == 0);
++	riva_gpio_out_low(tlmm, RIVA_BATT_SCL);
++	delay(3);
++	return ack;
++}
++
++static uint8_t
++riva_i2c_read(vm_offset_t tlmm, bool ack)
++{
++	uint8_t byte = 0;
++	riva_gpio_in(tlmm, RIVA_BATT_SDA);
++	for (int i = 7; i >= 0; i--) {
++		delay(3);
++		riva_gpio_in(tlmm, RIVA_BATT_SCL);
++		delay(3);
++		if (riva_gpio_get(tlmm, RIVA_BATT_SDA)) {
++			byte |= (1u << i);
++		}
++		riva_gpio_out_low(tlmm, RIVA_BATT_SCL);
++	}
++	if (ack) {
++		riva_gpio_out_low(tlmm, RIVA_BATT_SDA);
++	} else {
++		riva_gpio_in(tlmm, RIVA_BATT_SDA);
++	}
++	delay(3);
++	riva_gpio_in(tlmm, RIVA_BATT_SCL);
++	delay(3);
++	riva_gpio_out_low(tlmm, RIVA_BATT_SCL);
++	delay(3);
++	if (ack) {
++		riva_gpio_in(tlmm, RIVA_BATT_SDA);
++	}
++	return byte;
++}
++
+ int
+ sweet_i2c1_init(void)
+ {
+-	printf("SWEET I2C1: no QUP0 SE1 on this board; static battery fallback\n");
+-	return EIO;
++	if (riva_batt_tlmm != 0) {
++		return 0;
++	}
++	riva_batt_tlmm = ml_io_map(RIVA_BATT_TLMM_PA, RIVA_BATT_TLMM_SIZE);
++	if (riva_batt_tlmm == 0) {
++		printf("SWEET I2C1: riva battery TLMM map failed\n");
++		return EIO;
++	}
++	riva_gpio_in(riva_batt_tlmm, RIVA_BATT_SDA);
++	riva_gpio_in(riva_batt_tlmm, RIVA_BATT_SCL);
++	printf("SWEET I2C1: riva battery bit-bang on GPIO18/19 ready (BQ27426 0x55, BQ25601 0x6b)\n");
++	return 0;
+ }
+ 
+ int
+ sweet_i2c1_read(uint8_t addr, uint8_t reg, uint8_t *buf, unsigned len)
+ {
+-	return ENXIO;
++	if (riva_batt_tlmm == 0 || buf == NULL || len == 0) {
++		return EINVAL;
++	}
++	riva_i2c_start(riva_batt_tlmm);
++	if (!riva_i2c_write(riva_batt_tlmm, (uint8_t)(addr << 1)) ||
++	    !riva_i2c_write(riva_batt_tlmm, reg)) {
++		riva_i2c_stop(riva_batt_tlmm);
++		return ENXIO;
++	}
++	riva_i2c_start(riva_batt_tlmm);
++	if (!riva_i2c_write(riva_batt_tlmm, (uint8_t)((addr << 1) | 1))) {
++		riva_i2c_stop(riva_batt_tlmm);
++		return ENXIO;
++	}
++	for (unsigned i = 0; i < len; i++) {
++		buf[i] = riva_i2c_read(riva_batt_tlmm, i + 1 < len);
++	}
++	riva_i2c_stop(riva_batt_tlmm);
++	return 0;
+ }
+ #else
+ static vm_offset_t i2c1_se, i2c1_gcc, i2c1_west;
