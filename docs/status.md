@@ -132,7 +132,10 @@ Last updated: 2026-12-20.
   A3xx backend is still missing. The UI runs with CPU display rendering.
 - **Audio/speaker:** not implemented. Riva uses `int_codec` with an external
   speaker amplifier on GPIO124; the hackios `/dev/hakios-audio` +
-  AudioServerPlugIn stack is the closest iOS reference. Volume buttons
+  AudioServerPlugIn stack is the closest iOS reference. The Nura wiki riva
+  page reports **audio works** and **3D acceleration works** on the
+  mainline MSM89x7 port (`msm89x7-mainline`,
+  `linux-postmarketos-qcom-msm89x7`, `device-qcom-msm89x7`). Volume buttons
   cannot be fully verified without it.
 - **Battery/charging and backlight:** drivers are in the kernel (BQ27426 +
   BQ25601 on i2c-5 GPIO18/19, patch `0235`; PM8937 LPG PWM backlight, patch

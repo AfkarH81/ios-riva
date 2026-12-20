@@ -35,8 +35,10 @@ scaling is disabled for CPU cost and the rdar:45025538 banner is accepted.**
   pass CI; on-device verification is pending. `sweetfb_stayon=0` for riva
   allows the display to turn off.
 - Audio/speaker: not implemented; riva uses `int_codec` + external speaker
-  amplifier GPIO124 (the postmarketOS MSM89x7 page was unreachable; hackios
-  audio is the closest iOS integration reference).
+  amplifier GPIO124. The Nura wiki riva page reports **audio works** and
+  **3D acceleration works** on mainline (`msm89x7-mainline`,
+  `linux-postmarketos-qcom-msm89x7`, `device-qcom-msm89x7`); hackios audio
+  remains the closest iOS HAL reference.
 - Debug-console image (2026-12-21): native 720x1280/2 + kernel 0236 + console
   overlay with `sweetfb_stayon=1`, built/wrapped as
   `ios16-work/images/riva-shim-ios16-native-flood.img` (SHA-256 `c7186274...`);
