@@ -6,11 +6,13 @@ bootloader**. This procedure has been executed on riva hardware: iOS 16.7.16
 `userdata` (p49, ~13.4 GiB); the stock ~10 GiB `userdata` is too small for the
 iOS 16 rootfs.
 
-> **Current state (2026-12-20):** the owner authorized flashing the
-> debug-flood image to the boot partition. The stock boot backup is kept
-> locally (`backup/boot.img` and `backup-riva-20261219/partitions/boot.img`).
-> Other test images are still loaded with `fastboot boot`; the stock
-> partition table is unchanged. See `docs/status.md`.
+> **Current state (2026-12-20):** the boot partition now carries the
+> known-good debug/native image (native 720x1280/2; the rdar banner is
+> accepted). The stock boot backup is kept locally (`backup/boot.img` and
+> `backup-riva-20261219/partitions/boot.img`). The native 0236 image
+> (battery + backlight) is built/saved but not yet flashed or tested. Other
+> test images are still loaded with `fastboot boot`; the stock partition
+> table is unchanged. See `docs/status.md`.
 
 Read [riva-port.md](riva-port.md) first for what was actually verified.
 

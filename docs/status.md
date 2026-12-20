@@ -16,18 +16,24 @@ Last updated: 2026-12-20.
   The scaled mode had been verified: the banner went away, the home bar and
   status bar (clock/charging icon) appeared, and the UI was smaller/squashed
   (19.5:9 into 16:9). Patch 0234 remains in the kernel but is inactive on
-  the native panel. The debug-flood image on the boot partition used
-  `sweetfb_stayon=0` without the 0236 backlight and showed a blank screen/no
-  logs after flashing; native normal and native debug-console images are
-  being rebuilt from the 0236 kernel (`bd225ab`). Keyboard/typing remains
-  to be verified.
+  the native panel. The debug-flood image used `sweetfb_stayon=0` without the
+  0236 backlight and showed a blank screen/no logs after flashing. The native
+  0236 normal image is built and saved
+  (`ios16-work/images/riva-shim-ios16-native.img`, SHA-256
+  `8f610974a40de42a714ac8582d6d2e56aacf76b8a5822025fc24beb23c7a19b6`,
+  35,663,872 B); the native debug-console image is pending. The boot partition
+  now carries the known-good debug/native image (SHA-256
+  `c26d312524850de2100e33a8d489324f3c7718d176850016791ea2681aa536bf`).
+  Keyboard/typing remains to be verified.
 - **Setup:** Setup Assistant is skipped; the home screen and Settings are
   accessible. The first rootfs after touch (`1fbceef1...`) lacked the
   Setup-skip plists and stopped at "Apps & Data"; adding them fixed it.
-- **Boot mode:** the boot partition now carries the debug-flood image
-  (flashed 2026-12-20 with the owner's authorization; the stock boot backup
-  is kept locally). Other test images are loaded with `fastboot boot`; the
-  stock partition table and `userdata` p49 are unchanged.
+- **Boot mode:** the boot partition now carries the known-good debug/native
+  image (native 720x1280/2; flashed 2026-12-20 with the owner's
+  authorization; the stock boot backup is kept locally). The native 0236
+  image (battery + backlight) is built/saved but not yet flashed or tested.
+  Other test images are loaded with `fastboot boot`; the stock partition
+  table and `userdata` p49 are unchanged.
 - **Verified by the device owner** on 2026-12-20. No serial number or IMEI is
   recorded in this repository.
 
@@ -59,7 +65,9 @@ Last updated: 2026-12-20.
   After the flood image showed a blank screen, the owner asked to return to
   the native panel and leave the rdar bug; `mkadt` now uses `--native` and
   `display-scale 2`, and `shim/build.sh` no longer strips `sweetfb_native`.
-  The native normal/debug images are the next test artifacts.
+  The native normal 0236 image is built/saved; the boot partition carries the
+  known-good debug/native image (native, rdar accepted). The native
+  debug-console image is the next test artifact.
 
 ## Input
 

@@ -6,16 +6,19 @@ scaling is disabled for CPU cost and the rdar:45025538 banner is accepted.**
 
 - Rootfs: iOS 16.7.16 HFS+ image on the repartitioned `userdata` p49. The root
   image is not distributed in this repository.
-- Boot: the boot partition now carries the debug-flood image (flashed
-  2026-12-20 with the owner's authorization; the stock boot backup is kept
-  locally). Other test images use `fastboot boot`; the stock partition table
-  and `userdata` p49 are unchanged.
+- Boot: the boot partition now carries the known-good debug/native image
+  (native 720x1280/2; flashed 2026-12-20 with the owner's authorization;
+  the stock boot backup is kept locally). The native 0236 image (battery +
+  backlight) is built and saved but not yet flashed/tested. Other test
+  images use `fastboot boot`; the stock partition table and `userdata` p49
+  are unchanged.
 - Display: native 720x1280 @2x (360x640 pt), `sweetfb_native=1`. The iPhone X
   1125x2436 scaling (patch 0234) is kept in the kernel but disabled; the
   red `rdar:45025538` banner is accepted for CPU cost. The debug-flood image
-  flashed to boot used `sweetfb_stayon=0` without the 0236 backlight and
-  showed a blank screen/no logs; native normal and native debug-console
-  images are being rebuilt from the 0236 kernel (`bd225ab`). Keyboard/typing
+  used `sweetfb_stayon=0` without the 0236 backlight and showed a blank
+  screen/no logs. The native 0236 normal image is built and saved
+  (`ios16-work/images/riva-shim-ios16-native.img`, SHA-256 `8f610974...`,
+  35,663,872 B); the native debug-console image is pending. Keyboard/typing
   verification is still pending.
 - Touch: FocalTech FT5346 via the FTS protocol (`touchfts=1`, patch 0233);
   touch events reach `SWEET HID`.
