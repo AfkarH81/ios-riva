@@ -1,0 +1,31 @@
+name: riva-release-notes-sync
+
+# Keep the latest published riva partition-tools release description in sync
+# with tools/riva-partitions/RELEASE-NOTES.md. Triggered by changes to that
+# file on the riva branch.
+on:
+  push:
+    branches: [riva]
+    paths:
+      - "tools/riva-partitions/RELEASE-NOTES.md"
+      - ".github/workflows/riva-release-notes-sync.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update latest release description
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          echo "Updating release description for $tag"
+          gh release edit "$tag" \
+            --repo "$GITHUB_REPOSITORY" \
+            --notes-file tools/riva-partitions/RELEASE-NOTES.md

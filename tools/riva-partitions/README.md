@@ -1,4 +1,4 @@
-# riva partition tools v2 (public-safe)
+# riva partition tools v2
 
 Public TWRP zips for the Redmi 5A **riva** (16 GB):
 
@@ -9,9 +9,26 @@ Public TWRP zips for the Redmi 5A **riva** (16 GB):
   user's own moved partitions from that microSD backup after the stock
   fastboot flash, then formats userdata.
 
-**No device-unique partition images are included.** The earlier v1 zips were
-built from one phone's backup and must not be redistributed; v2 contains only
+**No device-unique partition images are included.** The zips contain only
 scripts, generic GPT tables generated from `riva-gpt.json`, and the READMEs.
+The backup used by the restore zip is made from the user's own phone and kept
+on the external microSD card.
+
+See [RELEASE-NOTES.md](RELEASE-NOTES.md) for the complete public step-by-step
+guide.
+
+## Firmware version
+
+These tools do not include stock firmware. Use a stock fastboot ROM for riva
+that matches the phone and preferably the currently installed firmware.
+
+- The stock GPT layout used here is based on the MIUI 10.1.1.0 / Android 7.1
+  riva fastboot ROM; the repartitioner checks the current GPT and refuses
+  unknown tables.
+- MIUI 11 partition-layout compatibility has not been verified.
+- Do not downgrade a MIUI 11 phone to MIUI 10.1.1.0 just to use these tools;
+  older bootloader/firmware can be rejected by anti-rollback protection or
+  leave the phone unbootable.
 
 ## Requirements
 
