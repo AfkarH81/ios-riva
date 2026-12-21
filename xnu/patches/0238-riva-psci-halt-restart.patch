@@ -7,7 +7,8 @@ nothing powers the SoC off. The MSM8917 secure monitor already handles the
 PSCI CPU_ON calls, so issue PSCI SYSTEM_OFF (0x84000008) for halt and
 SYSTEM_RESET (0x84000009) for restart through the same SMC conduit. The
 fallback is limited to ARM64_BOARD_CONFIG_SANTONI and is used only when no
-earlier platform hook is present.
+earlier platform hook is present. The helper's arm64 SMC call was syntax-
+checked with clang before the CI build.
 
 --- a/iokit/Kernel/IOPlatformExpert.cpp
 +++ b/iokit/Kernel/IOPlatformExpert.cpp
