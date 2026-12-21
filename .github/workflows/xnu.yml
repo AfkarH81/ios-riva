@@ -61,8 +61,10 @@ jobs:
       contents: write
     if: ${{ inputs.userspace_only != 'true' && inputs.userspace_only != 'mesa' && inputs.userspace_only != 'gles' && inputs.userspace_only != 'capture' }}
     # Xcode 16.0's explicit older iig target preserves the XNU 8796 IORPC ABI.
-    # macos-14 is unavailable and retiring; pin the tested toolchain.
-    runs-on: macos-15
+    # The bare macos-15 label now targets arm64 and was not being acquired;
+    # the Intel macOS 15 image carries the same Xcode 16.0 and cross-builds
+    # the arm64 kernel.
+    runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
