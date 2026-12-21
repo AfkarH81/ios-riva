@@ -38,6 +38,7 @@ static int kernel_thread_start(void (*)(void *, wait_result_t), void *, thread_t
 static void thread_deallocate(thread_t);
 static void sweet_hid_touch(int, int, int, int);
 static void sweet_hid_key(int, int);
+static void sweet_i2c1_backlight_step(int direction);
 static __unused bool sweet_hid_buttons_ready(void);
 static __unused void lck_mtx_lock(lck_mtx_t *);
 static __unused void lck_mtx_unlock(lck_mtx_t *);
@@ -82,13 +83,15 @@ static struct {
     uint8_t value, reg;
     unsigned bits, pos, nack_stage, rises, fail_rise;
     unsigned stretch_rise, stretch_us, stretch_until, int_low_until;
-    uint8_t data[256][64], frames[4][33], frames_reg;
+    uint8_t data[256][64], frames[4][64], frames_reg;
     unsigned nframes, frame, reads[256], bytes[256];
 } bus;
 static struct { int id, down, x, y; unsigned tick; } events[64];
 static unsigned nevents;
 static struct { int id, down; unsigned tick; } key_events[64];
 static unsigned nkey_events, observer_maps;
+static int brightness_steps[16];
+static unsigned nbrightness_steps;
 static struct {
     bool enabled, stalled;
     uint8_t samples[64]; /* bit 0: volume up; bit 1: RESIN; bit 2: power */
@@ -126,7 +129,7 @@ static int driver_printf(const char *format, ...)
 static uint8_t slave_byte(void)
 {
     if (bus.pos >= 64) return 0xff;
-    if (bus.nframes && bus.reg == bus.frames_reg && bus.pos < 33)
+    if (bus.nframes && bus.reg == bus.frames_reg && bus.pos < 64)
         return bus.frames[bus.frame][bus.pos];
     return bus.data[bus.reg][bus.pos];
 }
@@ -240,9 +243,11 @@ static void santoni_mock_barrier(const char *fn, __unused const char *kind)
 {
     sync_gpio();
     if (auto_rpm && !strcmp(fn, "santoni_smd_kick")) mock_rpm();
-    if (!strcmp(fn, "santoni_spmi_read_locked")) CHECK(spmi_mutex_held);
+    if (!strcmp(fn, "santoni_spmi_read_locked") ||
+        !strcmp(fn, "santoni_spmi_rw_locked")) CHECK(spmi_mutex_held);
     if (buttons.enabled && (!strcmp(fn, "santoni_spmi_read") ||
-                            !strcmp(fn, "santoni_spmi_read_locked"))) {
+                            !strcmp(fn, "santoni_spmi_read_locked") ||
+                            !strcmp(fn, "santoni_spmi_rw_locked"))) {
         unsigned tick = intervals < 64 ? intervals : 63;
         put32(observer + 5 * 0x8000 + 0x08,
               buttons.stalled ? 0 : buttons.failed[tick] ? 3 : 1);
@@ -324,6 +329,11 @@ static void sweet_hid_key(int id, int down)
     key_events[nkey_events].id = id;
     key_events[nkey_events].down = down;
     key_events[nkey_events++].tick = intervals;
+}
+static void sweet_i2c1_backlight_step(int direction)
+{
+    CHECK(nbrightness_steps < sizeof(brightness_steps) / sizeof(brightness_steps[0]));
+    brightness_steps[nbrightness_steps++] = direction;
 }
 static bool sweet_hid_buttons_ready(void) { return intervals >= hid_ready_at; }
 static void lck_mtx_lock(lck_mtx_t *lock)
@@ -616,6 +626,74 @@ static void touch_fts_identify(void)
     CHECK(strstr(driver_log, "FTS FT5346"));
     CHECK(bus.reads[0xbb] == 0);
     CHECK(bus.reads[0xa6] == 1 && bus.reads[0xa8] == 1);
+}
+
+static void touch_fts_home_key(void)
+{
+    touchfts_enabled = 1;
+    init_i2c();
+    bus.nframes = 4;
+    bus.frames_reg = 1;
+    for (unsigned i = 0; i < bus.nframes; i++) {
+        fts_empty(bus.frames[i]);
+        bus.frames[i][1] = 1;
+    }
+    fts_slot(bus.frames[0], 0, 2, 0, 360, 2000); /* probe frame */
+    fts_slot(bus.frames[1], 0, 2, 0, 360, 2000); /* down -> Home press */
+    fts_slot(bus.frames[2], 0, 2, 0, 360, 2000); /* held */
+    fts_slot(bus.frames[3], 0, 1, 0, 360, 2000); /* up -> release */
+    run_thread(20);
+    CHECK(nevents == 0);
+    CHECK(nkey_events == 2);
+    CHECK(key_events[0].id == 3 && key_events[0].down);
+    CHECK(key_events[1].id == 3 && !key_events[1].down);
+    CHECK(key_events[1].tick > key_events[0].tick);
+}
+
+static void touch_fts_other_vkeys_ignored(void)
+{
+    touchfts_enabled = 1;
+    init_i2c();
+    bus.nframes = 3;
+    bus.frames_reg = 1;
+    for (unsigned i = 0; i < bus.nframes; i++) {
+        fts_empty(bus.frames[i]);
+        bus.frames[i][1] = 2;
+        fts_slot(bus.frames[i], 0, 2, 0, 140, 2000); /* menu */
+        fts_slot(bus.frames[i], 1, 2, 1, 580, 2000); /* back */
+    }
+    run_thread(15);
+    CHECK(nevents == 0);
+    CHECK(nkey_events == 0);
+}
+
+static void touch_fts_home_with_touch(void)
+{
+    touchfts_enabled = 1;
+    init_i2c();
+    bus.nframes = 4;
+    bus.frames_reg = 1;
+    for (unsigned i = 0; i < bus.nframes; i++) {
+        fts_empty(bus.frames[i]);
+    }
+    /* Probe consumes frame 0 (no points). */
+    bus.frames[1][1] = 2;
+    fts_slot(bus.frames[1], 0, 2, 0, 360, 2000); /* Home down */
+    fts_slot(bus.frames[1], 1, 2, 1, 100, 200);  /* real touch down */
+    bus.frames[2][1] = 2;
+    fts_slot(bus.frames[2], 0, 1, 0, 360, 2000); /* Home up */
+    fts_slot(bus.frames[2], 1, 1, 1, 100, 200);  /* real touch up */
+    bus.frames[3][1] = 2;
+    fts_slot(bus.frames[3], 0, 1, 0, 360, 2000);
+    fts_slot(bus.frames[3], 1, 1, 1, 100, 200);
+    run_thread(15);
+    CHECK(nkey_events == 2);
+    CHECK(key_events[0].id == 3 && key_events[0].down);
+    CHECK(key_events[1].id == 3 && !key_events[1].down);
+    CHECK(nevents == 2);
+    CHECK(events[0].id == 1 && events[0].down);
+    CHECK(events[0].x == 100 && events[0].y == 200);
+    CHECK(events[1].id == 1 && !events[1].down);
 }
 
 static void m06_frame(uint8_t *p, unsigned ev)
@@ -1008,6 +1086,24 @@ static void volume_up_no_home(void) { volume_press_release(1, 1); }
 static void volume_down_resin(void) { volume_press_release(2, 2); }
 static void power_pon(void) { volume_press_release(4, 0); }
 
+static void brightness_press(unsigned sample, int direction)
+{
+    init_buttons();
+    for (unsigned i = 5; i < 11; i++) buttons.samples[i] = (uint8_t)sample;
+    run_buttons(16);
+    CHECK(nkey_events == 2);
+    CHECK(nbrightness_steps == 1 && brightness_steps[0] == direction);
+}
+static void volume_up_brightness(void) { brightness_press(1, 1); }
+static void volume_down_brightness(void) { brightness_press(2, -1); }
+static void power_no_brightness(void)
+{
+    init_buttons();
+    for (unsigned i = 5; i < 11; i++) buttons.samples[i] = 4;
+    run_buttons(16);
+    CHECK(nkey_events == 2 && nbrightness_steps == 0);
+}
+
 static void all_buttons_independent(void)
 {
     init_buttons();
@@ -1183,6 +1279,9 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"touch_fts", touch_fts},
     {"touch_fts_bad_count", touch_fts_bad_count},
     {"touch_fts_identify", touch_fts_identify},
+    {"touch_fts_home_key", touch_fts_home_key},
+    {"touch_fts_other_vkeys_ignored", touch_fts_other_vkeys_ignored},
+    {"touch_fts_home_with_touch", touch_fts_home_with_touch},
     {"touch_m06", touch_m06},
     {"touch_m06_bad_crc", touch_m06_bad_crc},
     {"touch_m06_down_keeps_contact", touch_m06_down_keeps_contact},
@@ -1222,6 +1321,9 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"volume_up_no_home", volume_up_no_home},
     {"volume_down_resin", volume_down_resin},
     {"power_pon", power_pon},
+    {"volume_up_brightness", volume_up_brightness},
+    {"volume_down_brightness", volume_down_brightness},
+    {"power_no_brightness", power_no_brightness},
     {"all_buttons_independent", all_buttons_independent},
     {"power_read_failure", power_read_failure},
     {"volume_both_held_at_start", volume_both_held_at_start},

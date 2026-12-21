@@ -1,0 +1,73 @@
+Subject: [PATCH] riva: implement PSCI SYSTEM_OFF/SYSTEM_RESET for shutdown
+
+Shutdown from iOS timed out after 30 seconds and panicked at
+IOPlatformExpert.cpp:884 ("Halt/Restart Timed Out"): no platform expert
+installs PE_halt_restart, so IOPlatformExpert::haltRestart() returns -1 and
+nothing powers the SoC off. The MSM8917 secure monitor already handles the
+PSCI CPU_ON calls, so issue PSCI SYSTEM_OFF (0x84000008) for halt and
+SYSTEM_RESET (0x84000009) for restart through the same SMC conduit. The
+fallback is limited to ARM64_BOARD_CONFIG_SANTONI and is used only when no
+earlier platform hook is present.
+
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -55,6 +55,7 @@
+ 
+ #if defined(__arm64__)
+ #include <arm64/tlb.h>
++#include <pexpert/arm64/board_config.h>
+ #endif
+ 
+ extern "C" {
+@@ -335,6 +336,36 @@
+ 
+ int (*PE_halt_restart)(unsigned int type) = NULL;
+ 
++#if defined(ARM64_BOARD_CONFIG_SANTONI)
++/*
++ * The MSM8917 PSCI CPU_ON path works but no platform expert registers
++ * PE_halt_restart. Without it shutdown returns to the kernel, the 30 s
++ * shutdown timer fires and panics as "Halt/Restart Timed Out". Ask the
++ * secure monitor to power off or reset the SoC instead. The call uses the
++ * same SMC conduit as the working PSCI CPU_ON path.
++ */
++static int
++santoni_pe_psci_halt_restart(unsigned int type)
++{
++	bool reset = type == kPERestartCPU || type == kPEPanicRestartCPU ||
++	    type == kPEPanicRestartCPUNoCallouts;
++	register uint64_t x0 __asm__("x0") = reset ? 0x84000009ULL : 0x84000008ULL;
++	register uint64_t x1 __asm__("x1") = 0;
++	register uint64_t x2 __asm__("x2") = 0;
++	register uint64_t x3 __asm__("x3") = 0;
++
++	__asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : :
++	    "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
++	    "x14", "x15", "x16", "x17", "cc", "memory");
++	if (x0 == 0) {
++		for (;;) {
++			__asm__ volatile("wfi");
++		}
++	}
++	return -1;
++}
++#endif
++
+ int
+ IOPlatformExpert::haltRestart(unsigned int type)
+ {
+@@ -362,9 +393,12 @@
+ 
+ 	if (PE_halt_restart) {
+ 		return (*PE_halt_restart)(type);
+-	} else {
+-		return -1;
+ 	}
++#if defined(ARM64_BOARD_CONFIG_SANTONI)
++	return santoni_pe_psci_halt_restart(type);
++#else
++	return -1;
++#endif
+ }
+ 
+ void
