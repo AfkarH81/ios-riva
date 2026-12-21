@@ -393,10 +393,10 @@ python3 tools/check_patch.py xnu/patches/0164-santoni-touch-fixes.patch -q \
 echo "ok   0164 carries SPMI/GIC/FT-CRC/FIFO/reply-parse fixes"
 
 echo "== SANTONI-03: CI must not silently drop numbered Santoni patches (xnu.yml) =="
-if grep -Fq "if grep -E 'Skipping patch .*[0-9]{4}-santoni' build.log; then" .github/workflows/xnu.yml; then
-	echo "ok   workflow fails on skipped Santoni patches, including 016x and 0201"
+if grep -Fq "if grep -E 'Skipping patch .*[0-9]{4}-(santoni|riva)' build.log; then" .github/workflows/xnu.yml; then
+	echo "ok   workflow fails on skipped Santoni/riva patches, including 016x, 0201 and 0237-0239"
 else
-	echo "workflow skip guard does not cover every four-digit Santoni patch" >&2
+	echo "workflow skip guard does not cover every four-digit Santoni/riva patch" >&2
 	exit 1
 fi
 

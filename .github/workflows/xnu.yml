@@ -47,14 +47,6 @@ env:
   MACHINE_CONFIG: ${{ inputs.machine_config || 'SANTONI' }}
   # Keep XNU 8796's IORPC wire ABI with the newer hosted generator.
   OTHER_IIG_FLAGS: --deployment-target 13.5
-  # ccache: xnu is ~2000 compiles; a patch usually changes a few of them
-  CCACHE_DIR: ${{ github.workspace }}/.ccache
-  CCACHE_BASEDIR: ${{ github.workspace }}
-  CCACHE_COMPILERCHECK: content
-  CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime,file_macro,pch_defines
-  CCACHE_MAXSIZE: 3G
-  CCACHE_WRAP: ${{ github.workspace }}/ccache-bin
-
 jobs:
   build:
     permissions:
@@ -70,14 +62,26 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Prepare tested host compiler and LLVM audit tools
+        timeout-minutes: 10
         run: |
           XC=/Applications/Xcode_16.0.app
           test -d "$XC"
           sudo xcode-select -s "$XC"
           echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
           test "$(xcodebuild -version | head -1)" = "Xcode 16.0"
-          brew install llvm
-          LLVM_PREFIX=$(brew --prefix llvm)
+          # The Intel macOS runner image already has LLVM 18. Homebrew no
+          # longer provides Intel bottles (Sep 2026), so `brew install llvm`
+          # can sit building from source for hours. Use an installed LLVM.
+          LLVM_PREFIX=
+          for PREFIX in /usr/local/opt/llvm@18 /usr/local/opt/llvm@17 \
+              /usr/local/opt/llvm \
+              /Applications/Xcode_16.0.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr; do
+            if [ -x "$PREFIX/bin/llvm-objdump" ] && [ -x "$PREFIX/bin/llvm-nm" ] && [ -x "$PREFIX/bin/llvm-mc" ]; then
+              LLVM_PREFIX="$PREFIX"
+              break
+            fi
+          done
+          test -n "$LLVM_PREFIX"
           mkdir host-llvm-bin
           for TOOL in llvm-objdump llvm-nm llvm-mc; do
             ln -s "$LLVM_PREFIX/bin/$TOOL" "host-llvm-bin/$TOOL"
@@ -112,18 +116,20 @@ jobs:
           # (clang's apple-m1 default emits LSE atomics and LDAPR)
           sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="arm64" VALID_ARCHS="arm64" OTHER_CFLAGS="-mkernel -nostdinc -Wno-packed -mcpu=cortex-a53"/' dxb/build.sh
           grep -c 'OTHER_CFLAGS="-mkernel -nostdinc -Wno-packed -mcpu=cortex-a53"' dxb/build.sh
-          # xnu's makedefs take CC/CXX from the environment dxb exports; xcodebuild
-          # (mig, ctf tools) needs a single executable, so point at wrappers
-          sed -i '' 's|export CC="$(xcrun -find clang)"|export CC="$CCACHE_WRAP/clang"|; s|export CXX="$(xcrun -find clang++)"|export CXX="$CCACHE_WRAP/clang++"|' dxb/build.sh
-          grep -c 'export CC="$CCACHE_WRAP/clang"' dxb/build.sh
           ls dxb/patches
 
       - name: Deps
+        timeout-minutes: 10
         run: |
-          brew install jq gum bash cmake ninja ccache
-          # build.sh only checks that xcodes exists; select preinstalled Xcode explicitly.
+          # The image already provides jq, cmake, ninja and the Xcode tools.
+          # Do not run Homebrew on Intel: it no longer ships Intel bottles and
+          # can spend the whole job building a dependency from source.
+          for t in jq cmake ninja; do command -v "$t"; done
+          # dxb/build.sh only checks these two exist; MACOS_VERSION is preset,
+          # so its interactive gum picker is never reached. Keep the stubs.
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
-          sudo chmod +x /usr/local/bin/xcodes
+          printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/gum >/dev/null
+          sudo chmod +x /usr/local/bin/xcodes /usr/local/bin/gum
           sw_vers
           ls -d /Applications/Xcode*.app
           XC=/Applications/Xcode_16.0.app
@@ -135,20 +141,6 @@ jobs:
           test "$(xcodebuild -version | head -1)" = "Xcode 16.0"
           printf 'OTHER_IIG_FLAGS=%s\n' "$OTHER_IIG_FLAGS"
           xcrun --find iig
-          mkdir -p "$CCACHE_WRAP"
-          for t in clang clang++; do
-            printf '#!/bin/sh\nexec ccache %s "$@"\n' "$(xcrun -find $t)" > "$CCACHE_WRAP/$t"
-            chmod +x "$CCACHE_WRAP/$t"
-          done
-          cat "$CCACHE_WRAP/clang"
-
-      - name: Restore ccache
-        uses: actions/cache@v4
-        with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-${{ env.MACHINE_CONFIG }}-${{ env.KERNEL_CONFIG }}-${{ hashFiles('xnu/patches/**', '.github/workflows/xnu.yml') }}
-          restore-keys: |
-            ccache-${{ env.MACHINE_CONFIG }}-${{ env.KERNEL_CONFIG }}-
 
       - name: Build
         working-directory: dxb
@@ -157,9 +149,7 @@ jobs:
           MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
         run: |
           set -o pipefail
-          ccache -z
           bash build.sh 2>&1 | tee ../build.log
-          ccache -s
 
       - name: Fail if any Santoni bring-up patch was skipped
         if: always()
@@ -170,7 +160,7 @@ jobs:
           if [ ! -f build.log ]; then
             echo "no build.log (build never started)"; exit 0
           fi
-          if grep -E 'Skipping patch .*[0-9]{4}-santoni' build.log; then
+          if grep -E 'Skipping patch .*[0-9]{4}-(santoni|riva)' build.log; then
             echo "::error::a Santoni bring-up patch was skipped by the build"
             exit 1
           fi
