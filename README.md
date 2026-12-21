@@ -13,6 +13,7 @@ Qualcomm MSM8917 and Adreno 308 — a port of
 | [boot status](docs/riva-boot-status.md) | what the real riva boots have reached and what stalled |
 | [iOS 12 plan](docs/ios12-plan.md) | why iOS 12 is a separate kernel chain, and what it costs |
 | [legal](docs/legal.md) | copyright, provenance, no-binary redistribution policy |
+| [partition tools](tools/riva-partitions/README.md) | public-safe v2 repartition and factory-restore TWRP zips for riva |
 
 > **Status 2026-12-20: iOS 16.7.16 / XNU 8796 boots on the Redmi 5A
 > (`riva`), the touchscreen works, and Setup Assistant is skipped to the

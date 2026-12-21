@@ -1,0 +1,225 @@
+#!/sbin/sh
+# riva public repartition v2: system 100 MiB, p25..p48 packed, userdata 13.075 GiB.
+#
+# Public v2 deliberately ships NO device-unique partition images. Stage 1 reads
+# this phone's own p26..p47, saves them to the external microSD card, and then
+# copies that backup to the new offsets. The backup is what the companion
+# riva-restore-pabrik-parts-v2.zip restores after a stock fastboot flash.
+#
+# Target: Redmi 5A "riva", 16 GB, stock GPT, 30,535,680 sectors.
+# Requires a writable external microSD card mounted at /sdcard1 (or
+# /external_sd) with at least 200 MB free. The backup is ~138 MiB.
+# The zip is unsigned; disable TWRP zip signature verification.
+
+OUTFD="${2:-}"
+if [ -n "$OUTFD" ] && [ -e "/proc/self/fd/$OUTFD" ]; then
+  UI="/proc/self/fd/$OUTFD"
+else
+  UI=/dev/null
+fi
+ZIPFILE="$3"
+TMP=/tmp/riva-repartition
+
+ui_print() {
+  while [ "$#" -gt 0 ]; do
+    echo "ui_print $1" >> "$UI"
+    echo "ui_print" >> "$UI"
+    shift
+  done
+}
+
+die() {
+  ui_print "ERROR: $*"
+  exit 1
+}
+
+hash_file() {
+  sha256sum "$1" 2>/dev/null | { read h _; echo "$h"; }
+}
+
+hash_stdin() {
+  sha256sum 2>/dev/null | { read h _; echo "$h"; }
+}
+
+file_bytes() {
+  set -- $(wc -c < "$1" 2>/dev/null)
+  echo "$1"
+}
+
+[ -n "$ZIPFILE" ] || die "argumen zip tidak ditemukan"
+[ -f "$ZIPFILE" ] || die "zip tidak bisa dibaca: $ZIPFILE"
+[ "$(getprop ro.product.device)" = "riva" ] || die "device bukan riva"
+[ "$(getprop ro.twrp.boot)" = "1" ] || die "harus di TWRP"
+
+case "$ZIPFILE" in
+  /data/*|/sdcard/*)
+    die "zip ada di userdata internal; pakai ADB sideload atau SD eksternal"
+    ;;
+esac
+
+for t in unzip sha256sum dd blockdev mke2fs getprop cat wc sync; do
+  command -v "$t" >/dev/null 2>&1 || die "tool $t tidak tersedia"
+done
+
+rm -rf "$TMP"
+mkdir -p "$TMP" || die "gagal membuat $TMP"
+
+for f in gpt/stock-primary.bin gpt/stock-backup.bin gpt/new-primary.bin gpt/new-backup.bin layout.env unique-parts.txt; do
+  base=${f##*/}
+  unzip -p "$ZIPFILE" "$f" > "$TMP/$base" 2>/dev/null
+  [ -s "$TMP/$base" ] || die "gagal extract $f"
+done
+. "$TMP/layout.env" || die "layout.env rusak"
+
+SECTORS=$(blockdev --getsz /dev/block/mmcblk0) || die "gagal baca ukuran disk"
+[ "$SECTORS" = "30535680" ] || die "ukuran disk tidak dikenal: $SECTORS sektor"
+
+SD=""
+for d in /sdcard1 /external_sd; do
+  if [ -d "$d" ] && [ -w "$d" ]; then
+    SD="$d"
+    break
+  fi
+done
+[ -n "$SD" ] || die "microSD eksternal tidak terpasang/terbaca di /sdcard1; pasang kartu lalu ulangi"
+BACKUP_DIR="$SD/riva-ios16"
+BACKUP="$BACKUP_DIR/$BACKUP_FILE_NAME"
+BACKUP_SHA="$BACKUP.sha256"
+mkdir -p "$BACKUP_DIR" || die "gagal membuat $BACKUP_DIR"
+[ -w "$BACKUP_DIR" ] || die "microSD tidak bisa ditulis (mount read-only?)"
+
+dd if=/dev/block/mmcblk0 of="$TMP/cur-primary.bin" bs=512 count=34 2>/dev/null
+dd if=/dev/block/mmcblk0 of="$TMP/cur-backup.bin" bs=512 skip=$((SECTORS - 33)) count=33 2>/dev/null
+[ -s "$TMP/cur-primary.bin" ] || die "gagal baca GPT primary"
+[ -s "$TMP/cur-backup.bin" ] || die "gagal baca GPT backup"
+
+CURP=$(hash_file "$TMP/cur-primary.bin")
+CURB=$(hash_file "$TMP/cur-backup.bin")
+STOCKP=$(hash_file "$TMP/stock-primary.bin")
+STOCKB=$(hash_file "$TMP/stock-backup.bin")
+NEWP=$(hash_file "$TMP/new-primary.bin")
+NEWB=$(hash_file "$TMP/new-backup.bin")
+
+if [ "$CURP" = "$STOCKP" ] && [ "$CURB" = "$STOCKB" ]; then
+  STAGE=1
+elif [ "$CURP" = "$NEWP" ] && [ "$CURB" = "$NEWB" ]; then
+  STAGE=2
+else
+  die "GPT tidak dikenal; hentikan. Jalankan factory restore stock lebih dulu."
+fi
+
+unmount_all() {
+  for m in /sdcard /data /cache /system /firmware; do
+    umount -lf "$m" 2>/dev/null
+  done
+}
+
+backup_path_check() {
+  [ -f "$BACKUP" ] || die "backup $BACKUP tidak ditemukan. Jangan lanjut; pasang microSD yang sama."
+  [ -f "$BACKUP_SHA" ] || die "file hash $BACKUP_SHA tidak ditemukan. Simpan backup + .sha256 bersama-sama."
+  bytes=$(file_bytes "$BACKUP")
+  [ "$bytes" = "$BACKUP_BYTES" ] || die "ukuran backup salah ($bytes != $BACKUP_BYTES); jangan lanjut."
+  read want _ < "$BACKUP_SHA"
+  [ -n "$want" ] || die "file hash backup kosong"
+  got=$(hash_file "$BACKUP")
+  [ "$got" = "$want" ] || die "hash backup tidak cocok; backup rusak/terubah. Jangan lanjut."
+  BACKUP_HASH="$got"
+}
+
+if [ "$STAGE" = "1" ]; then
+  ui_print "Tahap 1/2: backup p26..p47 ke microSD..."
+  unmount_all
+
+  # Fails before touching any partition if the backup cannot be made.
+  rm -f "$BACKUP.partial"
+  : > "$BACKUP.partial" || die "gagal membuat file backup di microSD"
+  while read p size off; do
+    [ -n "$p" ] || continue
+    cur=$(blockdev --getsz "/dev/block/mmcblk0p$p") || die "gagal baca ukuran p$p"
+    [ "$cur" = "$size" ] || die "ukuran p$p ($cur) bukan layout stok ($size); hentikan"
+    cat "/dev/block/mmcblk0p$p" >> "$BACKUP.partial" || die "gagal menulis backup (microSD penuh?)"
+  done < "$TMP/unique-parts.txt"
+  sync
+
+  bytes=$(file_bytes "$BACKUP.partial")
+  [ "$bytes" = "$BACKUP_BYTES" ] || {
+    rm -f "$BACKUP.partial"
+    die "ukuran backup salah ($bytes != $BACKUP_BYTES); microSD penuh?"
+  }
+  bhash=$(hash_file "$BACKUP.partial")
+  shash=$({
+    while read p size off; do
+      [ -n "$p" ] || continue
+      cat "/dev/block/mmcblk0p$p" || exit 1
+    done < "$TMP/unique-parts.txt"
+  } | sha256sum 2>/dev/null | { read h _; echo "$h"; })
+  [ -n "$bhash" ] && [ "$bhash" = "$shash" ] || {
+    rm -f "$BACKUP.partial"
+    die "verifikasi backup gagal; microSD bermasalah?"
+  }
+  mv "$BACKUP.partial" "$BACKUP" || die "gagal finalisasi backup"
+  printf '%s  %s\n' "$bhash" "$BACKUP_FILE_NAME" > "$BACKUP_SHA" || die "gagal menulis hash backup"
+  sync
+  ui_print "Backup p26..p47 tersimpan:"
+  ui_print "  $BACKUP"
+  ui_print "  $BACKUP_SHA"
+  ui_print "JANGAN hapus/diformat microSD ini sebelum factory restore."
+
+  ui_print "Menulis p26..p47 di offset baru..."
+  dd if="$BACKUP" of=/dev/block/mmcblk0 bs=4096 seek="$P26_4K" count="$P26_P47_4K" conv=notrunc,fsync 2>/dev/null \
+    || die "gagal menulis p26..p47 ke offset baru"
+  rd=$(dd if=/dev/block/mmcblk0 bs=4096 skip="$P26_4K" count="$P26_P47_4K" 2>/dev/null | hash_stdin)
+  [ -n "$rd" ] && [ "$rd" = "$bhash" ] || die "verifikasi p26..p47 di offset baru gagal"
+
+  ui_print "Menulis GPT baru..."
+  dd if="$TMP/new-primary.bin" of=/dev/block/mmcblk0 bs=512 count=34 conv=fsync 2>/dev/null
+  dd if="$TMP/new-backup.bin" of=/dev/block/mmcblk0 bs=512 seek=$((SECTORS - 33)) count=33 conv=fsync 2>/dev/null
+  sync
+  dd if=/dev/block/mmcblk0 of="$TMP/v-primary.bin" bs=512 count=34 2>/dev/null
+  dd if=/dev/block/mmcblk0 of="$TMP/v-backup.bin" bs=512 skip=$((SECTORS - 33)) count=33 2>/dev/null
+  [ "$(hash_file "$TMP/v-primary.bin")" = "$NEWP" ] || die "verifikasi GPT primary gagal"
+  [ "$(hash_file "$TMP/v-backup.bin")" = "$NEWB" ] || die "verifikasi GPT backup gagal"
+
+  ui_print "TAHAP 1 SELESAI."
+  ui_print "JANGAN reboot ke system."
+  ui_print "Reboot ke bootloader, lalu dari PC:"
+  ui_print "  fastboot boot <twrp-riva.img>"
+  ui_print "Setelah TWRP hidup, sideload zip ini lagi untuk TAHAP 2."
+  ui_print "Kartu microSD berisi backup harus tetap terpasang."
+  exit 0
+fi
+
+# STAGE 2
+ui_print "Tahap 2/2: verifikasi GPT baru dan backup microSD..."
+unmount_all
+backup_path_check
+rd=$(dd if=/dev/block/mmcblk0 bs=4096 skip="$P26_4K" count="$P26_P47_4K" 2>/dev/null | hash_stdin)
+[ -n "$rd" ] && [ "$rd" = "$BACKUP_HASH" ] || die "p26..p47 di offset baru tidak cocok dengan backup"
+
+[ "$(blockdev --getsize64 /dev/block/mmcblk0p24)" = "$NEW_SYSTEM_SIZE" ] || die "ukuran system baru salah"
+[ "$(blockdev --getsize64 /dev/block/mmcblk0p25)" = "$NEW_CACHE_SIZE" ] || die "ukuran cache baru salah"
+[ "$(blockdev --getsize64 /dev/block/mmcblk0p48)" = "$NEW_CUST_SIZE" ] || die "ukuran cust baru salah"
+[ "$(blockdev --getsize64 /dev/block/mmcblk0p49)" = "$NEW_USERDATA_SIZE" ] || die "ukuran userdata baru salah"
+
+ui_print "Format system 100 MiB..."
+mke2fs -t ext4 -F -L system /dev/block/mmcblk0p24 >/dev/null 2>&1 || die "format system gagal"
+ui_print "Format cache 256 MiB..."
+mke2fs -t ext4 -F -L cache /dev/block/mmcblk0p25 >/dev/null 2>&1 || die "format cache gagal"
+ui_print "Format cust 512 MiB..."
+mke2fs -t ext4 -F -L cust /dev/block/mmcblk0p48 >/dev/null 2>&1 || die "format cust gagal"
+ui_print "Format userdata 13.075 GiB (tunggu)..."
+mke2fs -t ext4 -F -L userdata /dev/block/mmcblk0p49 >/dev/null 2>&1 || die "format userdata gagal"
+
+ui_print "Menyiapkan /data/media/0..."
+mount -t ext4 /dev/block/mmcblk0p49 /data 2>/dev/null
+if [ "$?" = "0" ]; then
+  mkdir -p /data/media/0
+  chown media_rw:media_rw /data/media /data/media/0 2>/dev/null
+  chmod 0770 /data/media /data/media/0 2>/dev/null
+  umount /data 2>/dev/null
+fi
+
+sync
+ui_print "TAHAP 2 SELESAI. Partisi siap untuk rootfs iOS."
+ui_print "Simpan backup + .sha256 di microSD untuk factory restore."
+exit 0

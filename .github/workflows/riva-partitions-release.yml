@@ -1,0 +1,43 @@
+name: riva-partitions-release
+
+# Tag-driven public release for the generic repartition/restore tools.
+# The release assets are built from text sources in the repository; no
+# device-unique partition images are committed or uploaded.
+on:
+  push:
+    tags:
+      - "riva-tools-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build and verify public zip assets
+        run: |
+          set -euo pipefail
+          sh -n tools/riva-partitions/repartition/update-binary
+          sh -n tools/riva-partitions/restore/update-binary
+          python3 tools/riva-partitions/build_release.py --out dist
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            dist/riva-repartition-100M-v2.zip \
+            dist/riva-restore-pabrik-parts-v2.zip \
+            dist/SHA256SUMS.txt \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "riva partition tools ${GITHUB_REF_NAME}" \
+            --notes-file tools/riva-partitions/RELEASE-NOTES.md

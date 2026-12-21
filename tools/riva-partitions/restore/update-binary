@@ -1,0 +1,169 @@
+#!/sbin/sh
+# riva public factory-restore part 2 (v2): restore the live stock GPT and the
+# user's own moved unique partitions from the microSD backup made by
+# riva-repartition-100M-v2.zip, then format userdata.
+#
+# Run this AFTER the official stock firmware fastboot flash
+# (flash_all_except_data_storage.sh). That stock flash restores the firmware
+# GPT, system, cust, cache, boot, recovery, modem and secure loaders, but not
+# the moved unique partitions p26..p36/p45..p47 or the full userdata size.
+#
+# This public zip contains NO device-unique images. It restores the backup
+# that the companion repartition v2 wrote to
+#   <microSD>/riva-ios16/riva-unique-p26-p47.bin
+# together with its .sha256 sidecar.
+#
+# It requires a microSD card mounted at /sdcard1 (or /external_sd) holding
+# those two files. It does not touch p1..p23, the SD card, or the stock
+# firmware's p37..p44 loaders.
+
+OUTFD="${2:-}"
+if [ -n "$OUTFD" ] && [ -e "/proc/self/fd/$OUTFD" ]; then
+  UI="/proc/self/fd/$OUTFD"
+else
+  UI=/dev/null
+fi
+ZIPFILE="$3"
+TMP=/tmp/riva-restore-pabrik
+RESTORE_PARTS="26 27 28 29 30 31 32 33 35 36 45 46 47"
+
+ui_print() {
+  while [ "$#" -gt 0 ]; do
+    echo "ui_print $1" >> "$UI"
+    echo "ui_print" >> "$UI"
+    shift
+  done
+}
+
+die() {
+  ui_print "ERROR: $*"
+  exit 1
+}
+
+hash_file() {
+  sha256sum "$1" 2>/dev/null | { read h _; echo "$h"; }
+}
+
+hash_stdin() {
+  sha256sum 2>/dev/null | { read h _; echo "$h"; }
+}
+
+file_bytes() {
+  set -- $(wc -c < "$1" 2>/dev/null)
+  echo "$1"
+}
+
+[ -n "$ZIPFILE" ] || die "argumen zip tidak ditemukan"
+[ -f "$ZIPFILE" ] || die "zip tidak bisa dibaca: $ZIPFILE"
+[ "$(getprop ro.product.device)" = "riva" ] || die "device bukan riva"
+[ "$(getprop ro.twrp.boot)" = "1" ] || die "harus di TWRP"
+
+case "$ZIPFILE" in
+  /data/*|/sdcard/*)
+    die "zip ada di userdata internal; pakai ADB sideload atau SD eksternal"
+    ;;
+esac
+
+for t in unzip sha256sum dd blockdev mke2fs getprop cat wc sync; do
+  command -v "$t" >/dev/null 2>&1 || die "tool $t tidak tersedia"
+done
+
+rm -rf "$TMP"
+mkdir -p "$TMP" || die "gagal membuat $TMP"
+
+for f in gpt/stock-primary.bin gpt/stock-backup.bin layout.env unique-parts.txt zero34.sha256; do
+  base=${f##*/}
+  unzip -p "$ZIPFILE" "$f" > "$TMP/$base" 2>/dev/null
+  [ -s "$TMP/$base" ] || die "gagal extract $f"
+done
+. "$TMP/layout.env" || die "layout.env rusak"
+
+SECTORS=$(blockdev --getsz /dev/block/mmcblk0) || die "gagal baca ukuran disk"
+[ "$SECTORS" = "30535680" ] || die "ukuran disk tidak dikenal: $SECTORS sektor"
+
+SYS_SIZE=$(blockdev --getsize64 /dev/block/mmcblk0p24 2>/dev/null)
+[ "$SYS_SIZE" = "$STOCK_SYSTEM_SIZE" ] || die "system bukan 3 GiB; jalankan flash stock fastboot dulu"
+
+SD=""
+for d in /sdcard1 /external_sd; do
+  if [ -f "$d/riva-ios16/$BACKUP_FILE_NAME" ]; then
+    SD="$d"
+    break
+  fi
+done
+[ -n "$SD" ] || die "backup $BACKUP_FILE_NAME tidak ditemukan di microSD. Pasang kartu yang berisi backup riva-ios16."
+BACKUP="$SD/riva-ios16/$BACKUP_FILE_NAME"
+BACKUP_SHA="$BACKUP.sha256"
+[ -f "$BACKUP_SHA" ] || die "file hash backup ($BACKUP_SHA) tidak ditemukan; jangan lanjut."
+bytes=$(file_bytes "$BACKUP")
+[ "$bytes" = "$BACKUP_BYTES" ] || die "ukuran backup salah ($bytes != $BACKUP_BYTES); jangan lanjut."
+read want _ < "$BACKUP_SHA"
+[ -n "$want" ] || die "file hash backup kosong"
+got=$(hash_file "$BACKUP")
+[ "$got" = "$want" ] || die "hash backup tidak cocok; backup rusak/terubah. Jangan lanjut."
+
+unmount_all() {
+  for m in /sdcard /data /cache /system /firmware; do
+    umount -lf "$m" 2>/dev/null
+  done
+}
+
+unmount_all
+
+ui_print "Restore partisi unik dari backup microSD..."
+while read p size off; do
+  [ -n "$p" ] || continue
+  case " $RESTORE_PARTS " in
+    *" $p "*) ;;
+    *) continue ;;
+  esac
+  cur=$(blockdev --getsz "/dev/block/mmcblk0p$p") || die "gagal baca ukuran p$p"
+  [ "$cur" = "$size" ] || die "ukuran p$p ($cur) bukan layout stok ($size); hentikan"
+  [ $((off % 8)) -eq 0 ] && [ $((size % 8)) -eq 0 ] || die "offset p$p tidak sejajar 4096"
+  ob=$((off / 8))
+  cb=$((size / 8))
+  ui_print "Restore p$p..."
+  dd if="$BACKUP" of="/dev/block/mmcblk0p$p" bs=4096 skip="$ob" count="$cb" conv=fsync 2>/dev/null \
+    || die "gagal menulis p$p"
+  srch=$(dd if="$BACKUP" bs=4096 skip="$ob" count="$cb" 2>/dev/null | hash_stdin)
+  dsth=$(hash_file "/dev/block/mmcblk0p$p")
+  [ -n "$srch" ] && [ "$srch" = "$dsth" ] || die "verifikasi p$p gagal"
+done < "$TMP/unique-parts.txt"
+
+ui_print "Kosongkan mdtp (p34) seperti stock flash..."
+dd if=/dev/zero of=/dev/block/mmcblk0p34 bs=1M count=32 conv=fsync 2>/dev/null \
+  || die "gagal mengosongkan mdtp"
+read zexp _ < "$TMP/zero34.sha256"
+zcur=$(hash_file /dev/block/mmcblk0p34)
+[ "$zcur" = "$zexp" ] || die "verifikasi zero mdtp gagal"
+
+ui_print "Tulis GPT stok live (userdata penuh)..."
+dd if="$TMP/stock-primary.bin" of=/dev/block/mmcblk0 bs=512 count=34 conv=fsync 2>/dev/null
+dd if="$TMP/stock-backup.bin" of=/dev/block/mmcblk0 bs=512 seek=$((SECTORS - 33)) count=33 conv=fsync 2>/dev/null
+sync
+dd if=/dev/block/mmcblk0 of="$TMP/v-primary.bin" bs=512 count=34 2>/dev/null
+dd if=/dev/block/mmcblk0 of="$TMP/v-backup.bin" bs=512 skip=$((SECTORS - 33)) count=33 2>/dev/null
+[ "$(hash_file "$TMP/v-primary.bin")" = "$(hash_file "$TMP/stock-primary.bin")" ] || die "verifikasi GPT primary gagal"
+[ "$(hash_file "$TMP/v-backup.bin")" = "$(hash_file "$TMP/stock-backup.bin")" ] || die "verifikasi GPT backup gagal"
+
+P49_SIZE=$(blockdev --getsize64 /dev/block/mmcblk0p49 2>/dev/null)
+if [ "$P49_SIZE" = "$STOCK_USERDATA_SIZE" ]; then
+  ui_print "Format userdata pabrik (10,110 MiB)..."
+  mke2fs -t ext4 -F -L userdata /dev/block/mmcblk0p49 >/dev/null 2>&1 || die "format userdata gagal"
+  mount -t ext4 /dev/block/mmcblk0p49 /data 2>/dev/null
+  if [ "$?" = "0" ]; then
+    mkdir -p /data/media/0
+    chown media_rw:media_rw /data/media /data/media/0 2>/dev/null
+    chmod 0770 /data/media /data/media/0 2>/dev/null
+    umount /data 2>/dev/null
+  fi
+  sync
+  ui_print "SELESAI. Partisi pabrik + data unik sudah pulih."
+  exit 0
+fi
+
+sync
+ui_print "GPT live sudah ditulis, tetapi kernel masih memakai ukuran userdata lama."
+ui_print "Reboot ke recovery, lalu sideload zip ini SEKALI LAGI."
+ui_print "Pada percobaan kedua userdata akan diformat."
+exit 0
