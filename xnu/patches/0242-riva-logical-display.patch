@@ -1,0 +1,36 @@
+Subject: [PATCH] riva: allow an iPhone 8 Plus logical display surface
+
+The iPhone 8 Plus (D21AP / iPhone10,2) lays out its keyboard and Control
+Center for the real product's 414x736 points. riva's native 720x1280@2 panel
+is only 360x640 points, so the system UI is laid out for a different screen:
+the keyboard "123" key and Control Center placement are wrong. Allow a boot
+image to request a larger logical surface with sweetfb_logical_w/h; the
+existing copy path scales it onto the 720x1280 panel and HID touch remains
+normalized to the physical panel. For the D21AP product the build uses
+828x1472@2 (414x736 points).
+
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -319,6 +319,22 @@
+ 		fLogicalW = SWEET_FB_LOGICAL_W;
+ 		fLogicalH = SWEET_FB_LOGICAL_H;
+ 	}
++	/*
++	 * A product can lay out its system UI for a different point size than
++	 * the panel. For example, the iPhone 8 Plus expects 414x736 points while
++	 * riva's 720x1280@2 panel is 360x640 points; the keyboard/Control Center
++	 * then overlap or miss keys. Let the boot image request a larger logical
++	 * surface, which the existing copy path scales onto the panel. HID touch
++	 * stays normalized to the physical panel and reaches the same UI points.
++	 */
++	uint32_t logical_w = 0, logical_h = 0;
++	if (PE_parse_boot_argn("sweetfb_logical_w", &logical_w, sizeof(logical_w)) &&
++	    PE_parse_boot_argn("sweetfb_logical_h", &logical_h, sizeof(logical_h)) &&
++	    logical_w >= fWidth && logical_h >= fHeight &&
++	    logical_w <= 4096 && logical_h <= 4096) {
++		fLogicalW = logical_w;
++		fLogicalH = logical_h;
++	}
+ 	/* x rounded down to 4 pixels: the panel window must start 16-byte aligned (MDP fetch) */
+ 	fOffX = ((int32_t)(fLogicalW - fWidth) / 2) & ~3;
+ 	fOffY = (int32_t)(fLogicalH - fHeight) / 2;

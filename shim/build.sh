@@ -82,11 +82,24 @@ if [ "$DEVICE" = riva ]; then
 		CMDLINE="${CMDLINE/sweetfb_stayon=1/sweetfb_stayon=0}"
 	fi
 fi
+# The native 720x1280@2 panel is 360x640 points, but the iPhone 8 Plus product
+# lays out the keyboard and Control Center for 414x736 points. Present an
+# 828x1472@2 logical screen and let SweetFramebuffer scale it to the panel.
+# Set SWEETFB_LOGICAL=0 to build the old native-surface control image.
+if [ "${ADT_DEVICE:-$DEVICE}" = iphone8plus ] && [ "${SWEETFB_LOGICAL:-1}" != 0 ]; then
+	LOGICAL_W="${SWEETFB_LOGICAL_W:-828}"
+	LOGICAL_H="${SWEETFB_LOGICAL_H:-1472}"
+	CMDLINE="$CMDLINE sweetfb_logical_w=$LOGICAL_W sweetfb_logical_h=$LOGICAL_H"
+fi
 # Always materialise the ADT. mkpayload needs it, and it is also the only way to
 # see exactly what the kernel will be told without a running device:
 #   python3 ../tools/adt.py dump "out/$DEVICE.adt"
 ADT_DEVICE="${ADT_DEVICE:-$DEVICE}"
-python3 ../tools/mkadt.py "out/$DEVICE.adt" --native --device "$ADT_DEVICE"
+ADT_ARGS="--native --device $ADT_DEVICE"
+if [ -n "${ADT_DISPLAY_SCALE:-}" ]; then
+	ADT_ARGS="$ADT_ARGS --display-scale $ADT_DISPLAY_SCALE"
+fi
+python3 ../tools/mkadt.py "out/$DEVICE.adt" $ADT_ARGS
 
 if [ -n "$PAYLOAD" ]; then
 	magic=$(python3 -c "import sys; f=open(sys.argv[1],'rb'); b=f.read(4); print(b.hex())" "$PAYLOAD" 2>/dev/null || true)

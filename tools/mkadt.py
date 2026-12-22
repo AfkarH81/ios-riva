@@ -66,9 +66,11 @@ DEVICES = {
 		'ecid': 0x5349564152495601,	# 'SIVARIV' region tag + 1, synthetic
 	},
 	# Same riva hardware, but the iPhone 8 Plus (D21AP / iPhone10,2) product
-	# identity. The native 720x1280@2 panel is 360x640 points, the same
-	# point size as the iPhone 8 Plus; the D22AP (iPhone X) /product was
-	# what made the status bar/keyboard mismatch on the native panel.
+	# identity. The native 720x1280@2 panel is 360x640 points, while the
+	# iPhone 8 Plus system UI lays out for 414x736 points; the D22AP (iPhone X)
+	# /product made the status bar ambiguous. For D21AP builds build.sh adds
+	# sweetfb_logical_w=828/h=1472 (still display-scale 2) and SweetFramebuffer
+	# scales that 414x736-point UI onto the 720x1280 panel.
 	'iphone8plus': {
 		'soc': 'msm8917',
 		'soc_compat': ['xiaomi,riva', 'xiaomi,sweet', 'qcom,msm8917'],
@@ -127,7 +129,7 @@ def node(name, props=(), children=()):
     return n
 
 
-def build(seed=None, qemu=False, native=False, device=None):
+def build(seed=None, qemu=False, native=False, device=None, display_scale=None):
     """qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (tools/qemu-sweet.py)."""
     device = device or os.environ.get('SWEET_ADT_DEVICE') or 'santoni'
     if device not in DEVICES:
@@ -158,7 +160,7 @@ def build(seed=None, qemu=False, native=False, device=None):
         # MobileGestalt's screen class: display-scale (u32, default 0) comes
         # from /chosen, the pixel size from IOMobileFramebuffer.
         # Native 720x1280 @2x = 360x640 points; the iPhone X overlay used 3.
-        ('display-scale', u32(2 if native else 3)),
+        ('display-scale', u32(display_scale if display_scale is not None else (2 if native else 3))),
         # XNU derives IOPlatformUUID (gethostuuid) from these on arm; without
         # them CFPreferences cannot use kCFPreferencesCurrentHost (no ByHost
         # files), so e.g. DataMigration never records LastSystemVersion and
@@ -328,15 +330,18 @@ def build(seed=None, qemu=False, native=False, device=None):
 
 if __name__ == '__main__':
     if len(sys.argv) < 2:
-        print("Usage: mkadt.py OUT.adt [--device NAME] [--dump] [--qemu] [--native]",
+        print("Usage: mkadt.py OUT.adt [--device NAME] [--dump] [--qemu] [--native] [--display-scale N]",
               file=sys.stderr)
         print(f"       devices: {' '.join(DEVICES)}", file=sys.stderr)
         sys.exit(1)
     device = None
     if '--device' in sys.argv:
         device = sys.argv[sys.argv.index('--device') + 1]
+    display_scale = None
+    if '--display-scale' in sys.argv:
+        display_scale = int(sys.argv[sys.argv.index('--display-scale') + 1])
     root = build(qemu='--qemu' in sys.argv, native='--native' in sys.argv,
-                 device=device)
+                 device=device, display_scale=display_scale)
     blob = adt.serialize(root)
     out_path = sys.argv[1]
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
