@@ -7,7 +7,9 @@ the keyboard "123" key and Control Center placement are wrong. Allow a boot
 image to request a larger logical surface with sweetfb_logical_w/h; the
 existing copy path scales it onto the 720x1280 panel and HID touch remains
 normalized to the physical panel. For the D21AP product the build uses
-828x1472@2 (414x736 points).
+828x1472@2 (414x736 points). The UI host-evidence receipt is rebound to the
+new SweetFramebuffer.cpp hash; the tested UI functions themselves are
+unchanged.
 
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
