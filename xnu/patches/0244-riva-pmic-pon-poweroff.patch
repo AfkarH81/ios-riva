@@ -1,0 +1,121 @@
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index 52ad158..c3b4c9e 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -58,6 +58,8 @@
+ #include <pexpert/arm64/board_config.h>
+ #if defined(ARM64_BOARD_CONFIG_SANTONI)
+ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++extern "C" bool santoni_spmi_read(uint32_t addr, uint8_t *out);
++extern "C" bool santoni_spmi_write(uint32_t addr, uint8_t value);
+ #endif
+ #endif
+ 
+@@ -342,11 +344,72 @@ int (*PE_halt_restart)(unsigned int type) = NULL;
+ #if defined(ARM64_BOARD_CONFIG_SANTONI)
+ /*
+  * The MSM8917 PSCI CPU_ON path works but no platform expert registers
+- * PE_halt_restart. Without it shutdown returns to the kernel, the 30 s
+- * shutdown timer fires and panics as "Halt/Restart Timed Out". Ask the
+- * secure monitor to power off or reset the SoC instead. The call uses the
+- * same SMC conduit as the working PSCI CPU_ON path.
++ * PE_halt_restart. The stock msm-poweroff driver first programs the PMIC
++ * PON PS_HOLD reset-control type (shutdown or hard reset), then drops
++ * PS_HOLD. Without that PON step a bare PS_HOLD write is treated as a PMIC
++ * reset, so configure PON through SPMI before touching TCSR. PSCI
++ * SYSTEM_OFF/SYSTEM_RESET is only an opportunistic fast path: some LK
++ * builds reject it, and this must still fall through to PS_HOLD.
+  */
++#define SANTONI_PON_REVISION2            0x801U
++#define SANTONI_PON_SUBTYPE              0x805U
++#define SANTONI_PON_PS_HOLD_RST_CTL      0x85AU
++#define SANTONI_PON_PS_HOLD_RST_CTL2     0x85BU
++
++static bool
++santoni_pe_pon_rmw(uint32_t addr, uint8_t mask, uint8_t value)
++{
++	uint8_t cur;
++
++	if (!santoni_spmi_read(addr, &cur)) {
++		return false;
++	}
++	cur = (uint8_t)((cur & (uint8_t)~mask) | (value & mask));
++	return santoni_spmi_write(addr, cur);
++}
++
++static bool
++santoni_pe_pon_power_off(bool reset)
++{
++	uint8_t subtype = 0, rev = 0;
++	bool gen1, v1, ok;
++	uint32_t en;
++	uint8_t poff = reset ? 0x7 : 0x4;
++
++	if (!santoni_spmi_read(SANTONI_PON_SUBTYPE, &subtype) ||
++	    !santoni_spmi_read(SANTONI_PON_REVISION2, &rev)) {
++		kprintf("SWEET HALT: PON read failed\n");
++		return false;
++	}
++	gen1 = subtype == 1 || subtype == 2;   /* PON_PRIMARY / SECONDARY */
++	if (!gen1 && subtype != 3) {           /* PON_1REG is gen1 V2 */
++		kprintf("SWEET HALT: PON unsupported subtype=%#x\n",
++		    subtype);
++		return false;
++	}
++	v1 = gen1 && rev == 0;
++	en = v1 ? SANTONI_PON_PS_HOLD_RST_CTL :
++	    SANTONI_PON_PS_HOLD_RST_CTL2;
++
++	ok = santoni_pe_pon_rmw(en, 0x80, 0);
++	if (ok) {
++		IODelay(500);
++		ok = santoni_pe_pon_rmw(SANTONI_PON_PS_HOLD_RST_CTL, 0x0f,
++		    poff);
++	}
++	if (ok) {
++		ok = santoni_pe_pon_rmw(en, 0x80, 0x80);
++	}
++	if (!ok) {
++		kprintf("SWEET HALT: PON configure failed subtype=%#x rev=%#x\n",
++		    subtype, rev);
++		return false;
++	}
++	kprintf("SWEET HALT: PON subtype=%#x rev=%#x type=%u armed\n",
++	    subtype, rev, poff);
++	return true;
++}
++
+ static int
+ santoni_pe_psci_halt_restart(unsigned int type)
+ {
+@@ -357,21 +420,20 @@ santoni_pe_psci_halt_restart(unsigned int type)
+ 	register uint64_t x2 __asm__("x2") = 0;
+ 	register uint64_t x3 __asm__("x3") = 0;
+ 	static vm_offset_t pshold;
++	bool pon_ok;
+ 
++	pon_ok = santoni_pe_pon_power_off(reset);
+ 	__asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : :
+ 	    "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
+ 	    "x14", "x15", "x16", "x17", "cc", "memory");
+-	if (x0 == 0) {
+-		for (;;) {
+-			__asm__ volatile("wfi");
+-		}
+-	}
+-	kprintf("SWEET HALT: PSCI rc=%lld, using TCSR PS_HOLD\n",
+-	    (long long)x0);
++	kprintf("SWEET HALT: PSCI rc=%lld PON=%d\n", (long long)x0,
++	    pon_ok);
+ 	/*
+-	 * LK implements PSCI CPU_ON/CPU_OFF but not SYSTEM_OFF/SYSTEM_RESET.
+-	 * The stock msm-poweroff driver uses the qcom,pshold register at
+-	 * 0x4ab000: writing zero drops PS_HOLD and removes the SoC rails.
++	 * LK implements PSCI CPU_ON/CPU_OFF but not necessarily
++	 * SYSTEM_OFF/SYSTEM_RESET. Always fall through to the stock PON +
++	 * qcom,pshold sequence: writing zero at 0x4ab000 drops PS_HOLD and,
++	 * with PON armed above, removes the SoC rails (or performs the hard
++	 * reset requested for a restart).
+ 	 */
+ 	if (!pshold) {
+ 		pshold = ml_io_map(0x4ab000, 4);

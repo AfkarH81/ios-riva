@@ -1,0 +1,88 @@
+diff --git a/bsd/dev/santoni_sdhci.c b/bsd/dev/santoni_sdhci.c
+index 8968d30..a68f9fd 100644
+--- a/bsd/dev/santoni_sdhci.c
++++ b/bsd/dev/santoni_sdhci.c
+@@ -3197,11 +3197,13 @@ static LCK_GRP_DECLARE(santoni_spmi_grp, "santoni_spmi");
+ static LCK_MTX_DECLARE(santoni_spmi_lock, &santoni_spmi_grp);
+ 
+ static bool
+-santoni_spmi_rw_locked(uint16_t addr, bool write, uint8_t *value)
++santoni_spmi_rw_locked(uint32_t addr, bool write, uint8_t *value)
+ {
+ 	static vm_offset_t core, observers[SPMI_APID_MAX];
+-	/* This reader addresses SID 0. PPID includes the USID, so up to 4095. */
++	/* The 32-bit address carries the full PPID in bits 19:8, so USID 1
++	 * (PPID 0x1bc for the PM8937 LPG) is not truncated. Up to 4095. */
+ 	static uint16_t apid_for_periph[4096];
++	static bool lpg_diag;
+ 	uint16_t ppid = (addr >> 8) & 0xfffU;
+ 	int apid = (int)apid_for_periph[ppid] - 1;
+ 
+@@ -3227,8 +3229,16 @@ santoni_spmi_rw_locked(uint16_t addr, bool write, uint8_t *value)
+ 	}
+ 
+ 	if (apid < 0) {
++		if (ppid == 0x1bc && !lpg_diag) {
++			lpg_diag = true;
++			printf("SANTONI SPMI: LPG PPID %#x has no APID\n", ppid);
++		}
+ 		return false;
+ 	}
++	if (ppid == 0x1bc && !lpg_diag) {
++		lpg_diag = true;
++		printf("SANTONI SPMI: LPG PPID=%#x apid=%d\n", ppid, apid);
++	}
+ 	if (!observers[apid]) {
+ 		observers[apid] = ml_io_map(SPMI_OBS_PHYS + 0x8000UL * (uint32_t)apid, 0x1000);
+ 	}
+@@ -3245,6 +3255,10 @@ santoni_spmi_rw_locked(uint16_t addr, bool write, uint8_t *value)
+ 		uint32_t status = *(volatile uint32_t *)(obs + 0x08);
+ 		if (status & SPMI_STATUS_DONE) {
+ 			if (status & SPMI_STATUS_ERROR) {
++				if (ppid == 0x1bc && !lpg_diag) {
++					lpg_diag = true;
++					printf("SANTONI SPMI: LPG access error status=%#x\n", status);
++				}
+ 				return false;
+ 			}
+ 			if (!write) {
+@@ -3259,13 +3273,13 @@ santoni_spmi_rw_locked(uint16_t addr, bool write, uint8_t *value)
+ }
+ 
+ static bool
+-santoni_spmi_read_locked(uint16_t addr, uint8_t *out)
++santoni_spmi_read_locked(uint32_t addr, uint8_t *out)
+ {
+ 	return santoni_spmi_rw_locked(addr, false, out);
+ }
+ 
+ bool
+-santoni_spmi_read(uint16_t addr, uint8_t *out)
++santoni_spmi_read(uint32_t addr, uint8_t *out)
+ {
+ 	lck_mtx_lock(&santoni_spmi_lock);
+ 	bool ok = santoni_spmi_read_locked(addr, out);
+@@ -3274,7 +3288,7 @@ santoni_spmi_read(uint16_t addr, uint8_t *out)
+ }
+ 
+ bool
+-santoni_spmi_write(uint16_t addr, uint8_t value)
++santoni_spmi_write(uint32_t addr, uint8_t value)
+ {
+ 	lck_mtx_lock(&santoni_spmi_lock);
+ 	bool ok = santoni_spmi_rw_locked(addr, true, &value);
+diff --git a/bsd/dev/sweet_i2c1.c b/bsd/dev/sweet_i2c1.c
+index 2f4f752..251bd24 100644
+--- a/bsd/dev/sweet_i2c1.c
++++ b/bsd/dev/sweet_i2c1.c
+@@ -13,8 +13,8 @@
+ #include <machine/machine_routines.h>
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+-extern bool santoni_spmi_read(uint16_t addr, uint8_t *out);
+-extern bool santoni_spmi_write(uint16_t addr, uint8_t value);
++extern bool santoni_spmi_read(uint32_t addr, uint8_t *out);
++extern bool santoni_spmi_write(uint32_t addr, uint8_t value);
+ int sweet_i2c1_init(void);
+ int sweet_i2c1_read(uint8_t addr, uint8_t reg, uint8_t *buf, unsigned len);
+ void sweet_i2c1_backlight_set(int on);
