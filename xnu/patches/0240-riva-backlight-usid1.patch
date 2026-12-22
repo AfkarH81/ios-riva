@@ -1,0 +1,50 @@
+Subject: [PATCH] riva: drive the backlight LPG on PMIC USID 1
+
+The DTS puts the PM8937 PWM (pwm@bc00) under pmic@1, so its SPMI effective
+address is 0x1bc00, not 0xbc00. Reads and writes to 0xbc00 fail, leaving
+riva_bl_prepared false and the bootloader's backlight untouched: Volume
+Up/Down logged a new level while the panel stayed at full brightness, and
+display off kept the backlight lit. Address the LPG at 0x1bc00 and enlarge
+the SPMI PPID cache for PPIDs above 0xff (the USID is part of the PPID).
+
+--- a/bsd/dev/santoni_sdhci.c
++++ b/bsd/dev/santoni_sdhci.c
+@@ -3200,8 +3200,8 @@
+ santoni_spmi_rw_locked(uint16_t addr, bool write, uint8_t *value)
+ {
+ 	static vm_offset_t core, observers[SPMI_APID_MAX];
+-	/* This reader addresses SID 0: cache APID + 1 by peripheral ID. */
+-	static uint16_t apid_for_periph[256];
++	/* This reader addresses SID 0. PPID includes the USID, so up to 4095. */
++	static uint16_t apid_for_periph[4096];
+ 	uint16_t ppid = (addr >> 8) & 0xfffU;
+ 	int apid = (int)apid_for_periph[ppid] - 1;
+ 
+--- a/bsd/dev/sweet_i2c1.c
++++ b/bsd/dev/sweet_i2c1.c
+@@ -222,15 +222,17 @@
+ }
+ 
+ /*
+- * riva backlight: PM8937 LPG channel 0 at SPMI 0xbc00. The bootloader
+- * already programs the PWM (100 kHz). Keep its PWM maximum and enable
+- * control as the full-scale reference, expose 16 user levels and save/restore
+- * the current level across display power changes. SPMI transactions go
+- * through santoni_spmi_read/write so they share the touch thread's mutex and
+- * never race its observer accesses. Volume Up/Down call backlight_step()
+- * until the audio driver provides a real volume path.
++ * riva backlight: PM8937 LPG channel 0. The PWM peripheral lives on PMIC
++ * USID 1 (the DTS pmic@1 pwm@bc00 node), so its SPMI effective address is
++ * 0x1bc00, not 0xbc00. The bootloader already programs the PWM (100 kHz).
++ * Keep its PWM maximum and enable control as the full-scale reference, expose
++ * 16 user levels and save/restore the current level across display power
++ * changes. SPMI transactions go through santoni_spmi_read/write so they share
++ * the touch thread's mutex and never race its observer accesses. Volume
++ * Up/Down call backlight_step() until the audio driver provides a real
++ * volume path.
+  */
+-#define RIVA_LPG_BASE           0xbc00
++#define RIVA_LPG_BASE           0x1bc00
+ #define RIVA_LPG_PWM_VALUE      0x44
+ #define RIVA_LPG_PWM_ENABLE     0x46
+ #define RIVA_LPG_PWM_SYNC       0x47

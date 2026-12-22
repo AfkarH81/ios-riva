@@ -1,0 +1,52 @@
+Subject: [PATCH] riva: fall back to TCSR PS_HOLD when PSCI halt fails
+
+The LK on riva answers PSCI CPU_ON but returns an error for SYSTEM_OFF and
+SYSTEM_RESET; haltRestart therefore still returned -1 and the 30 s shutdown
+timer panicked at IOPlatformExpert.cpp:918. Log the PSCI result and, if it
+fails, clear the qcom,pshold register at 0x4ab000, the same TCSR register the
+stock msm-poweroff driver uses to remove the SoC rails.
+
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -56,6 +56,9 @@
+ #if defined(__arm64__)
+ #include <arm64/tlb.h>
+ #include <pexpert/arm64/board_config.h>
++#if defined(ARM64_BOARD_CONFIG_SANTONI)
++extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++#endif
+ #endif
+ 
+ extern "C" {
+@@ -353,6 +356,7 @@
+ 	register uint64_t x1 __asm__("x1") = 0;
+ 	register uint64_t x2 __asm__("x2") = 0;
+ 	register uint64_t x3 __asm__("x3") = 0;
++	static vm_offset_t pshold;
+ 
+ 	__asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : :
+ 	    "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
+@@ -361,6 +365,23 @@
+ 		for (;;) {
+ 			__asm__ volatile("wfi");
+ 		}
++	}
++	kprintf("SWEET HALT: PSCI rc=%lld, using TCSR PS_HOLD\n",
++	    (long long)x0);
++	/*
++	 * LK implements PSCI CPU_ON/CPU_OFF but not SYSTEM_OFF/SYSTEM_RESET.
++	 * The stock msm-poweroff driver uses the qcom,pshold register at
++	 * 0x4ab000: writing zero drops PS_HOLD and removes the SoC rails.
++	 */
++	if (!pshold) {
++		pshold = ml_io_map(0x4ab000, 4);
++	}
++	if (pshold) {
++		*(volatile uint32_t *)pshold = 0;
++		__asm__ volatile("dsb sy" ::: "memory");
++		for (;;) {
++			__asm__ volatile("wfi");
++		}
+ 	}
+ 	return -1;
+ }
