@@ -1,0 +1,122 @@
+diff --git a/bsd/dev/santoni_sdhci.c b/bsd/dev/santoni_sdhci.c
+index a68f9fd..b3bfbc9 100644
+--- a/bsd/dev/santoni_sdhci.c
++++ b/bsd/dev/santoni_sdhci.c
+@@ -2987,6 +2987,7 @@ static struct {
+ } santoni_i2c_diag;
+ 
+ #define SPMI_CORE_PHYS          0x0200f000UL
++#define SPMI_CHNLS_PHYS         0x02400000UL
+ #define SPMI_OBS_PHYS           0x02c00000UL
+ #define SPMI_APID_MAX           256
+ #define SPMI_CMD_EXT_READL      (1U << 27)
+@@ -3185,13 +3186,15 @@ failed: {
+ }
+ 
+ /*
+- * Access one PMIC register through the SPMI arbiter, observer channel.
++ * Access one PMIC register through the SPMI arbiter. Reads use the observer
++ * region; writes use the separate channel region with WDATA0 at +0x10.
+  * Regulator writes are still forbidden: the RPM owns the PM8937 regulators,
+  * and a direct write has been observed to reset Qualcomm phones of this
+- * generation. The only writer is the LPG backlight PWM, through the public
++ * generation. The only writers are the LPG backlight PWM and the PON
++ * PS_HOLD reset-control registers at shutdown, both through the public
+  * santoni_spmi_write() below. The lock serializes lazy mappings and complete
+- * observer transactions between the button/touch thread, the backlight
+- * power path, and the touch-rail diagnostics. Never called in IRQ.
++ * transactions between the button/touch thread, the backlight power path,
++ * shutdown, and the touch-rail diagnostics. Never called in IRQ.
+  */
+ static LCK_GRP_DECLARE(santoni_spmi_grp, "santoni_spmi");
+ static LCK_MTX_DECLARE(santoni_spmi_lock, &santoni_spmi_grp);
+@@ -3199,11 +3202,11 @@ static LCK_MTX_DECLARE(santoni_spmi_lock, &santoni_spmi_grp);
+ static bool
+ santoni_spmi_rw_locked(uint32_t addr, bool write, uint8_t *value)
+ {
+-	static vm_offset_t core, observers[SPMI_APID_MAX];
++	static vm_offset_t core, observers[SPMI_APID_MAX], channels[SPMI_APID_MAX];
+ 	/* The 32-bit address carries the full PPID in bits 19:8, so USID 1
+ 	 * (PPID 0x1bc for the PM8937 LPG) is not truncated. Up to 4095. */
+ 	static uint16_t apid_for_periph[4096];
+-	static bool lpg_diag;
++	static bool lpg_diag, lpg_write_diag;
+ 	uint16_t ppid = (addr >> 8) & 0xfffU;
+ 	int apid = (int)apid_for_periph[ppid] - 1;
+ 
+@@ -3239,36 +3242,63 @@ santoni_spmi_rw_locked(uint32_t addr, bool write, uint8_t *value)
+ 		lpg_diag = true;
+ 		printf("SANTONI SPMI: LPG PPID=%#x apid=%d\n", ppid, apid);
+ 	}
+-	if (!observers[apid]) {
+-		observers[apid] = ml_io_map(SPMI_OBS_PHYS + 0x8000UL * (uint32_t)apid, 0x1000);
++	vm_offset_t port;
++	if (write) {
++		if (!channels[apid]) {
++			channels[apid] = ml_io_map(SPMI_CHNLS_PHYS +
++			    0x8000UL * (uint32_t)apid, 0x1000);
++		}
++		port = channels[apid];
++	} else {
++		if (!observers[apid]) {
++			observers[apid] = ml_io_map(SPMI_OBS_PHYS +
++			    0x8000UL * (uint32_t)apid, 0x1000);
++		}
++		port = observers[apid];
+ 	}
+-	vm_offset_t obs = observers[apid];
+-	if (!obs) return false;
+-	*(volatile uint32_t *)(obs + 0x00) =
+-	    (write ? SPMI_CMD_EXT_WRITEL : SPMI_CMD_EXT_READL) |
+-	    ((uint32_t)(addr & 0xffU) << 4);
++	if (!port) return false;
+ 	if (write) {
+-		*(volatile uint32_t *)(obs + 0x18) = *value;
++		/* Linux orders write data before the command; WDATA0 is +0x10. */
++		*(volatile uint32_t *)(port + 0x10) = *value;
++		__asm__ volatile("dsb sy" ::: "memory");
++		*(volatile uint32_t *)(port + 0x00) = SPMI_CMD_EXT_WRITEL |
++		    ((uint32_t)(addr & 0xffU) << 4);
++	} else {
++		*(volatile uint32_t *)(port + 0x00) = SPMI_CMD_EXT_READL |
++		    ((uint32_t)(addr & 0xffU) << 4);
+ 	}
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 	for (int i = 0; i < 1000; i++) {
+-		uint32_t status = *(volatile uint32_t *)(obs + 0x08);
++		uint32_t status = *(volatile uint32_t *)(port + 0x08);
+ 		if (status & SPMI_STATUS_DONE) {
+ 			if (status & SPMI_STATUS_ERROR) {
+ 				if (ppid == 0x1bc && !lpg_diag) {
+ 					lpg_diag = true;
+ 					printf("SANTONI SPMI: LPG access error status=%#x\n", status);
+ 				}
++				if (write && ppid == 0x1bc && !lpg_write_diag) {
++					lpg_write_diag = true;
++					printf("SANTONI SPMI: LPG write error status=%#x\n", status);
++				}
+ 				return false;
+ 			}
+-			if (!write) {
+-				*value = (uint8_t)(*(volatile uint32_t *)(obs + 0x18) &
+-				    0xffU);
++			if (write) {
++				if (ppid == 0x1bc && !lpg_write_diag) {
++					lpg_write_diag = true;
++					printf("SANTONI SPMI: LPG write ok\n");
++				}
++				return true;
+ 			}
++			*value = (uint8_t)(*(volatile uint32_t *)(port + 0x18) &
++			    0xffU);
+ 			return true;
+ 		}
+ 		santoni_udelay(1);
+ 	}
++	if (write && ppid == 0x1bc && !lpg_write_diag) {
++		lpg_write_diag = true;
++		printf("SANTONI SPMI: LPG write timeout\n");
++	}
+ 	return false;
+ }
+ 

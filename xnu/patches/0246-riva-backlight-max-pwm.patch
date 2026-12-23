@@ -1,0 +1,41 @@
+diff --git a/bsd/dev/sweet_i2c1.c b/bsd/dev/sweet_i2c1.c
+index 251bd24..bf194cf 100644
+--- a/bsd/dev/sweet_i2c1.c
++++ b/bsd/dev/sweet_i2c1.c
+@@ -225,9 +225,11 @@ sweet_i2c1_read(uint8_t addr, uint8_t reg, uint8_t *buf, unsigned len)
+  * riva backlight: PM8937 LPG channel 0. The PWM peripheral lives on PMIC
+  * USID 1 (the DTS pmic@1 pwm@bc00 node), so its SPMI effective address is
+  * 0x1bc00, not 0xbc00. The bootloader already programs the PWM (100 kHz).
+- * Keep its PWM maximum and enable control as the full-scale reference, expose
+- * 16 user levels and save/restore the current level across display power
+- * changes. SPMI transactions go through santoni_spmi_read/write so they share
++ * The LPG PWM value registers hold the current duty, not the full scale; the
++ * DTS forces 9-bit PWM (qcom,force-pwm-size = <9>), so full scale is 0x1ff.
++ * Keep the PWM enable control read from the bootloader, expose 16 user levels
++ * and save/restore the current level across display power changes. SPMI
++ * transactions go through santoni_spmi_read/write so they share
+  * the touch thread's mutex and never race its observer accesses. Volume
+  * Up/Down call backlight_step() until the audio driver provides a real
+  * volume path.
+@@ -280,15 +282,16 @@ riva_bl_prepare(void)
+ 		delay(1);
+ 	}
+ 	if (riva_bl_saved) {
+-		riva_bl_max_pwm = (uint16_t)(((uint16_t)hi << 8) | lo);
+ 		riva_bl_ctrl = ctrl;
+ 	} else {
+-		riva_bl_max_pwm = RIVA_BL_DEFAULT_PWM;
+ 		riva_bl_ctrl = RIVA_BL_DEFAULT_CTRL;
+ 	}
+-	if (riva_bl_max_pwm == 0) {
+-		riva_bl_max_pwm = RIVA_BL_DEFAULT_PWM;
+-	}
++	/*
++	 * PWM_VALUE is the current duty, not a maximum. The bootloader can leave
++	 * it at a dim value (e.g. 0x12), which used to make the whole user scale
++	 * map to that tiny duty. The DTS forces this LPG to 9-bit PWM.
++	 */
++	riva_bl_max_pwm = RIVA_BL_DEFAULT_PWM;
+ 	if (riva_bl_ctrl == 0) {
+ 		riva_bl_ctrl = RIVA_BL_DEFAULT_CTRL;
+ 	}
