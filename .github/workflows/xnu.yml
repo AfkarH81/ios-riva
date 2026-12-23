@@ -1,5 +1,10 @@
 name: xnu
 
+# GitHub may cancel the macos-15-intel build with "The job was not acquired by
+# Runner of type hosted even after multiple attempts" when capacity is full.
+# Such a run never started; retrigger it with a new push (the kernel result of
+# the cancelled run is not meaningful).
+
 # Host tests validate the first shim/build.sh CMDLINE baseline. riva strips
 # sweetfb_native there for its 750x1334 iPhone 8 logical display.
 
