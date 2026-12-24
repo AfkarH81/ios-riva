@@ -226,5 +226,24 @@ class DeviceSelection(unittest.TestCase):
                 self.assertGreater(len(child(root, 'cpus').children), 0)
 
 
+class DisplayCanvas(unittest.TestCase):
+    @staticmethod
+    def canvas(root):
+        disp0 = child(child(root, 'arm-io'), 'disp0')
+        return u32(disp0.prop('canvas-width')), u32(disp0.prop('canvas-height'))
+
+    def test_iphone8plus_logical_canvas_matches_boot_arg(self):
+        root = adt.parse(adt.serialize(mkadt.build(
+            device='iphone8plus', native=True, canvas=(828, 1472))))[0]
+        self.assertEqual(self.canvas(root), (828, 1472))
+        chosen = child(root, 'chosen')
+        self.assertEqual(u32(chosen.prop('display-scale')), 2)
+
+    def test_default_native_canvas_stays_panel_sized(self):
+        root = adt.parse(adt.serialize(mkadt.build(
+            device='iphone8plus', native=True)))[0]
+        self.assertEqual(self.canvas(root), (720, 1280))
+
+
 if __name__ == '__main__':
     unittest.main()

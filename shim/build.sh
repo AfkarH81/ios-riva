@@ -86,6 +86,8 @@ fi
 # lays out the keyboard and Control Center for 414x736 points. Present an
 # 828x1472@2 logical screen and let SweetFramebuffer scale it to the panel.
 # Set SWEETFB_LOGICAL=0 to build the old native-surface control image.
+LOGICAL_W=""
+LOGICAL_H=""
 if [ "${ADT_DEVICE:-$DEVICE}" = iphone8plus ] && [ "${SWEETFB_LOGICAL:-1}" != 0 ]; then
 	LOGICAL_W="${SWEETFB_LOGICAL_W:-828}"
 	LOGICAL_H="${SWEETFB_LOGICAL_H:-1472}"
@@ -96,6 +98,13 @@ fi
 #   python3 ../tools/adt.py dump "out/$DEVICE.adt"
 ADT_DEVICE="${ADT_DEVICE:-$DEVICE}"
 ADT_ARGS="--native --device $ADT_DEVICE"
+# IOMobileFramebuffer.framework sizes the userland canvas from disp0's
+# canvas-width/height. It must match the logical surface the kernel
+# advertises, otherwise the UI creates a panel-sized (720x1280) canvas and
+# the logical (828x1472) swap surfaces stay blank on the panel.
+if [ -n "$LOGICAL_W" ]; then
+	ADT_ARGS="$ADT_ARGS --canvas ${LOGICAL_W}x${LOGICAL_H}"
+fi
 if [ -n "${ADT_DISPLAY_SCALE:-}" ]; then
 	ADT_ARGS="$ADT_ARGS --display-scale $ADT_DISPLAY_SCALE"
 fi

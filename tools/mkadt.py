@@ -9,6 +9,7 @@ Supported targets:
   riva     Redmi 5A, MSM8917, 4x A53 in one cluster, Adreno 308
 
 Usage:  mkadt.py OUT.adt [--device NAME] [--dump] [--qemu] [--native]
+        [--display-scale N] [--canvas WxH]
 The device defaults to $SWEET_ADT_DEVICE, else santoni.
 """
 import hashlib, os, struct, sys
@@ -129,12 +130,17 @@ def node(name, props=(), children=()):
     return n
 
 
-def build(seed=None, qemu=False, native=False, device=None, display_scale=None):
+def build(seed=None, qemu=False, native=False, device=None, display_scale=None,
+          canvas=None):
     """qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (tools/qemu-sweet.py)."""
     device = device or os.environ.get('SWEET_ADT_DEVICE') or 'santoni'
     if device not in DEVICES:
         raise SystemExit(f'mkadt: unknown device {device!r} (have {", ".join(DEVICES)})')
     dev = DEVICES[device]
+    if canvas is None:
+        canvas_w, canvas_h = (720, 1280) if native else (1125, 2436)
+    else:
+        canvas_w, canvas_h = canvas
     d21 = dev.get('product') == 'd21ap'
     phys_base, mem_size = PHYS_BASE, MEM_SIZE
     gicd, gicc, timebase = (QEMU_GICD, QEMU_GICC, QEMU_TIMEBASE) if qemu else (GICD, GICC, TIMEBASE)
@@ -243,7 +249,9 @@ def build(seed=None, qemu=False, native=False, device=None, display_scale=None):
         node('wdt', [ph(), ('no-pmu', u32(1))]),
         # Main display: IOMobileFramebuffer.framework counts /arm-io children
         # with this device_type and reads the canvas size from the node
-        # (the presented iPhone X size, see SweetFramebuffer.cpp);
+        # (the presented logical size, see SweetFramebuffer.cpp). It must
+        # match sweetfb_logical_w/h or userland creates a panel-sized canvas
+        # while CoreAnimation presents a logical-sized surface.
         # the kernel's AppleCLCD matches the compatible string.
         # launchd starts wifid only when the device tree has a "wlan" node
         # (com.apple.wifid _LimitLoadToDeviceTree = wlan, marconi-wifi)
@@ -256,8 +264,8 @@ def build(seed=None, qemu=False, native=False, device=None, display_scale=None):
             ph(),
             ('device_type', cstr('display-subsystem')),
             ('compatible', cstr('sweet,display')),
-            ('canvas-width', u32(720 if native else 1125)),
-            ('canvas-height', u32(1280 if native else 2436)),
+            ('canvas-width', u32(canvas_w)),
+            ('canvas-height', u32(canvas_h)),
         ])])
 
     fbcon = node('sweet-fbcon', [
@@ -330,7 +338,7 @@ def build(seed=None, qemu=False, native=False, device=None, display_scale=None):
 
 if __name__ == '__main__':
     if len(sys.argv) < 2:
-        print("Usage: mkadt.py OUT.adt [--device NAME] [--dump] [--qemu] [--native] [--display-scale N]",
+        print("Usage: mkadt.py OUT.adt [--device NAME] [--dump] [--qemu] [--native] [--display-scale N] [--canvas WxH]",
               file=sys.stderr)
         print(f"       devices: {' '.join(DEVICES)}", file=sys.stderr)
         sys.exit(1)
@@ -340,8 +348,16 @@ if __name__ == '__main__':
     display_scale = None
     if '--display-scale' in sys.argv:
         display_scale = int(sys.argv[sys.argv.index('--display-scale') + 1])
+    canvas = None
+    if '--canvas' in sys.argv:
+        try:
+            w, h = sys.argv[sys.argv.index('--canvas') + 1].lower().split('x')
+            canvas = (int(w), int(h))
+        except (IndexError, ValueError):
+            print('mkadt: --canvas wants WxH, e.g. 828x1472', file=sys.stderr)
+            sys.exit(2)
     root = build(qemu='--qemu' in sys.argv, native='--native' in sys.argv,
-                 device=device, display_scale=display_scale)
+                 device=device, display_scale=display_scale, canvas=canvas)
     blob = adt.serialize(root)
     out_path = sys.argv[1]
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
