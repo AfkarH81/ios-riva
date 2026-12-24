@@ -1,0 +1,102 @@
+diff --git a/bsd/dev/sweet_i2c1.c b/bsd/dev/sweet_i2c1.c
+index 023448c..c6d8b28 100644
+--- a/bsd/dev/sweet_i2c1.c
++++ b/bsd/dev/sweet_i2c1.c
+@@ -266,6 +266,7 @@ static uint16_t riva_bl_max_pwm;
+ static uint8_t riva_bl_ctrl;
+ static uint32_t riva_bl_level = RIVA_BL_MAX_LEVEL;
+ static unsigned int riva_bl_rb_logs;
++static bool riva_bl_post_logged;
+ 
+ static bool
+ riva_bl_write_reg(uint8_t reg, uint8_t value)
+@@ -288,29 +289,10 @@ riva_bl_log_regs(const char *tag)
+ 	    tag, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], ok);
+ }
+ 
+-/*
+- * The bootloader leaves the LPG in some state that has let the panel show
+- * light but has not always tracked the PWM_VALUE writes.  Program the same
+- * PWM mode the stock qpnp-pwm driver uses (9-bit, 100 kHz, glitch removal)
+- * before the first backlight transition, and keep the boot-state readback
+- * so the next log proves whether the writes reached the PMIC.
+- */
+ static void
+-riva_bl_init_mode(void)
++riva_bl_log_boot(void)
+ {
+-	bool ok = true;
+-
+ 	riva_bl_log_regs("boot");
+-	ok = riva_bl_write_reg(RIVA_LPG_PATTERN_CONFIG,
+-	    RIVA_LPG_MODE_PATTERN) && ok;
+-	ok = riva_bl_write_reg(RIVA_LPG_PWM_SIZE_CLK,
+-	    RIVA_LPG_MODE_SIZE_CLK) && ok;
+-	ok = riva_bl_write_reg(RIVA_LPG_PWM_FREQ_PREDIV,
+-	    RIVA_LPG_MODE_FREQ_PREDIV) && ok;
+-	ok = riva_bl_write_reg(RIVA_LPG_PWM_TYPE_CONFIG,
+-	    RIVA_LPG_MODE_TYPE_CONFIG) && ok;
+-	printf("SWEET BL: LPG mode write ok=%d\n", ok);
+-	riva_bl_log_regs("mode");
+ }
+ 
+ /*
+@@ -385,7 +367,7 @@ riva_bl_prepare(void)
+ 	}
+ 	printf("SWEET BL: prepared saved=%d max=%#x ctrl=%#x\n",
+ 	    riva_bl_saved, riva_bl_max_pwm, riva_bl_ctrl);
+-	riva_bl_init_mode();
++	riva_bl_log_boot();
+ 	riva_pon_diag();
+ }
+ 
+@@ -416,6 +398,21 @@ riva_bl_apply(void)
+ 	uint8_t ctrl = riva_bl_on ? riva_bl_ctrl : 0;
+ 	bool ok = riva_bl_write_pwm(pwm);
+ 
++	/*
++	 * Mirror the stock qpnp-pwm _pwm_config() sequence: save the PWM
++	 * value, write PWM_SIZE_CLK/PWM_FREQ_PREDIV, disable glitch removal,
++	 * then write ENABLE_CONTROL followed by the PWM value again.  The
++	 * stock driver explicitly disables glitch removal while configuring
++	 * the LPG and re-enables it only after the PWM is running.  Our old
++	 * init wrote the mode registers with glitch removal still enabled,
++	 * which left the active generator running its previous configuration
++	 * even though the registers read back the new values.
++	 */
++	ok = riva_bl_write_reg(RIVA_LPG_PWM_SIZE_CLK,
++	    RIVA_LPG_MODE_SIZE_CLK) && ok;
++	ok = riva_bl_write_reg(RIVA_LPG_PWM_FREQ_PREDIV,
++	    RIVA_LPG_MODE_FREQ_PREDIV) && ok;
++	ok = riva_bl_write_reg(RIVA_LPG_PWM_TYPE_CONFIG, 0x00) && ok;
+ 	ok = riva_bl_write_reg(RIVA_LPG_PWM_ENABLE, ctrl) && ok;
+ 	/*
+ 	 * PM8937 LPG hardware bug: after writing ENABLE_CONTROL in PWM mode
+@@ -424,14 +421,23 @@ riva_bl_apply(void)
+ 	 * brightness change is ignored or stays at the bootloader duty.
+ 	 */
+ 	ok = riva_bl_write_pwm(pwm) && ok;
++	if (riva_bl_on) {
++		ok = riva_bl_write_reg(RIVA_LPG_PWM_TYPE_CONFIG,
++		    RIVA_LPG_MODE_TYPE_CONFIG) && ok;
++	}
++	if (!riva_bl_post_logged) {
++		riva_bl_post_logged = true;
++		riva_bl_log_regs("post");
++	}
+ 	if (riva_bl_rb_logs < 64) {
+-		uint8_t lo = 0, hi = 0, rbctrl = 0;
++		uint8_t lo = 0, hi = 0, rbctrl = 0, rbtype = 0;
+ 		bool rb = santoni_spmi_read(RIVA_LPG_BASE | RIVA_LPG_PWM_VALUE, &lo) &&
+ 		    santoni_spmi_read(RIVA_LPG_BASE | (RIVA_LPG_PWM_VALUE + 1), &hi) &&
+-		    santoni_spmi_read(RIVA_LPG_BASE | RIVA_LPG_PWM_ENABLE, &rbctrl);
++		    santoni_spmi_read(RIVA_LPG_BASE | RIVA_LPG_PWM_ENABLE, &rbctrl) &&
++		    santoni_spmi_read(RIVA_LPG_BASE | RIVA_LPG_PWM_TYPE_CONFIG, &rbtype);
+ 		riva_bl_rb_logs++;
+-		printf("SWEET BL: rb on=%d pwm=%#x lo=%#x hi=%#x ctrl=%#x read=%d ok=%d\n",
+-		    riva_bl_on, pwm, lo, hi, rbctrl, rb, ok);
++		printf("SWEET BL: rb on=%d pwm=%#x lo=%#x hi=%#x ctrl=%#x type=%#x read=%d ok=%d\n",
++		    riva_bl_on, pwm, lo, hi, rbctrl, rbtype, rb, ok);
+ 	}
+ 	return ok;
+ }
