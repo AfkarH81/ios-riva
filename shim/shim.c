@@ -186,7 +186,7 @@ void shim_main(uint64_t dtb)
 
 	stage = "loader";
 	con_clear(RED);
-	con_str("SHIM", "santoni bare-metal shim");
+	con_str("SHIM", "riva bare-metal shim");
 
 	uint64_t mmfr0 = rsr("id_aa64mmfr0_el1");
 	con_hex2("MMFR0", "lo=", (uint32_t)mmfr0, "tg16=", (mmfr0 >> 20) & 0xf);
@@ -244,7 +244,7 @@ void shim_main(uint64_t dtb)
 	if (rc)
 		con_clear(RED);
 
-	con_str("SHIM", "santoni phase 2");
+	con_str("SHIM", "riva phase 2");
 	con_skip();
 	con_hex2("DTB", "at=", dtb, "magic=", dtb ? __builtin_bswap32(rd32(dtb)) : 0);
 	con_hex2("IMAGE", "lo=", mi.img_lo, "hi=", mi.img_hi);

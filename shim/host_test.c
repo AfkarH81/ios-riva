@@ -8,7 +8,7 @@ int main(void)
 {
 	con_fb = host_fb;
 	con_clear(RED);
-	con_str("SHIM", "santoni bare-metal shim");
+	con_str("SHIM", "riva bare-metal shim");
 	con_hex("MMFR0", 0x0000000000101122ULL);
 	con_hex2("PSCI", "ver=", 0x10001, "smccc=", 0x10002);
 	con_clear(BLUE);
