@@ -1,0 +1,60 @@
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index c3b4c9e..b9ef712 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -405,8 +405,13 @@ santoni_pe_pon_power_off(bool reset)
+ 		    subtype, rev);
+ 		return false;
+ 	}
+-	kprintf("SWEET HALT: PON subtype=%#x rev=%#x type=%u armed\n",
+-	    subtype, rev, poff);
++	{
++		uint8_t ctl_rb = 0, en_rb = 0;
++		(void)santoni_spmi_read(SANTONI_PON_PS_HOLD_RST_CTL, &ctl_rb);
++		(void)santoni_spmi_read(en, &en_rb);
++		kprintf("SWEET HALT: PON subtype=%#x rev=%#x type=%u armed ctl=%#x en=%#x\n",
++		    subtype, rev, poff, ctl_rb, en_rb);
++	}
+ 	return true;
+ }
+ 
+@@ -415,30 +420,25 @@ santoni_pe_psci_halt_restart(unsigned int type)
+ {
+ 	bool reset = type == kPERestartCPU || type == kPEPanicRestartCPU ||
+ 	    type == kPEPanicRestartCPUNoCallouts;
+-	register uint64_t x0 __asm__("x0") = reset ? 0x84000009ULL : 0x84000008ULL;
+-	register uint64_t x1 __asm__("x1") = 0;
+-	register uint64_t x2 __asm__("x2") = 0;
+-	register uint64_t x3 __asm__("x3") = 0;
+ 	static vm_offset_t pshold;
+ 	bool pon_ok;
+ 
++	kprintf("SWEET HALT: type=%u reset=%d\n", type, reset);
+ 	pon_ok = santoni_pe_pon_power_off(reset);
+-	__asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : :
+-	    "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
+-	    "x14", "x15", "x16", "x17", "cc", "memory");
+-	kprintf("SWEET HALT: PSCI rc=%lld PON=%d\n", (long long)x0,
+-	    pon_ok);
++	kprintf("SWEET HALT: PON result=%d\n", pon_ok);
+ 	/*
+-	 * LK implements PSCI CPU_ON/CPU_OFF but not necessarily
+-	 * SYSTEM_OFF/SYSTEM_RESET. Always fall through to the stock PON +
+-	 * qcom,pshold sequence: writing zero at 0x4ab000 drops PS_HOLD and,
+-	 * with PON armed above, removes the SoC rails (or performs the hard
+-	 * reset requested for a restart).
++	 * Do not call PSCI SYSTEM_OFF/SYSTEM_RESET here: LK on riva does not
++	 * implement them reliably and the stock msm-poweroff driver uses only
++	 * the PMIC PON configuration followed by the qcom,pshold register at
++	 * 0x4ab000. The delay lets the persistent console-log thread flush the
++	 * SWEET HALT diagnostics to the SYSTEM partition before PS_HOLD drops.
+ 	 */
++	IODelay(2000000);
+ 	if (!pshold) {
+ 		pshold = ml_io_map(0x4ab000, 4);
+ 	}
+ 	if (pshold) {
++		kprintf("SWEET HALT: dropping PS_HOLD\n");
+ 		*(volatile uint32_t *)pshold = 0;
+ 		__asm__ volatile("dsb sy" ::: "memory");
+ 		for (;;) {
