@@ -2,7 +2,7 @@
   "identity": {
     "core_sha256": "7943a6b9c49e9bbc8bff5c1e613881fcb251a410ee2f0e2988902a1c1316405a",
     "adapter_sha256": "9f68e76e9f76fdae6a733e3f6d041422393ac7fdce0851a27e1be9ab923fe2a5",
-    "framebuffer_sha256": "1c64edc649560843875bb07bda3b68eeafccf53b5e76b51533cfd463cb362b41"
+    "framebuffer_sha256": "0883669fedf3c9df510bdb5ff9966c734df2702696e5d21c54d9d1ef3f22f51a"
   },
   "inputs": {
     "tests/test_santoni_gpu_ui.py": "954890e621cfb2d8d25e61a35e6086309fb8b10561789724030b5a2e84233076",
@@ -1817,7 +1817,7 @@
     "bsd/dev/santoni_gpu.c": "9f68e76e9f76fdae6a733e3f6d041422393ac7fdce0851a27e1be9ab923fe2a5",
     "bsd/dev/santoni_gpu_core.c": "7943a6b9c49e9bbc8bff5c1e613881fcb251a410ee2f0e2988902a1c1316405a",
     "bsd/dev/santoni_gpu_core.h": "d872161c1e74ec0e9b4d9aceda42c9dde89e3a40e909ebd19b723c8bad01e118",
-    "iokit/Kernel/arm/SweetFramebuffer.cpp": "1c64edc649560843875bb07bda3b68eeafccf53b5e76b51533cfd463cb362b41",
+    "iokit/Kernel/arm/SweetFramebuffer.cpp": "0883669fedf3c9df510bdb5ff9966c734df2702696e5d21c54d9d1ef3f22f51a",
     "bsd/dev/santoni_gpu_uapi.h": "0a23be8f2a9b342933cb66da816d8fda4fab2fa06a9ecb789b5de1aa74cfa924",
     "bsd/dev/santoni_gpu_graphics_hw.h": "9e13ac6759d1c7e0cadf5917fae8aaee14da90097617a98bb6291dce90c9d0b0",
     "bsd/dev/santoni_gpu_launch.h": "96619b85e928a23f9d29a90600bc994d53a291b793a16aca8c8cb147b5401584",
