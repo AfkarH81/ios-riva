@@ -8,6 +8,7 @@
 
 #define RED		0x00ff0000U
 #define BLUE		0x000000a0U
+#define NAVY		0x00000080U
 #define WHITE		0x00ffffffU
 #define YELLOW		0x00ffff00U
 #define GREEN		0x0000ff00U

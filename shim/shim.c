@@ -185,7 +185,7 @@ void shim_main(uint64_t dtb)
 	struct mmu_info mi;
 
 	stage = "loader";
-	con_clear(RED);
+	con_clear(NAVY);
 	con_str("SHIM", "riva bare-metal shim");
 
 	uint64_t mmfr0 = rsr("id_aa64mmfr0_el1");
@@ -242,7 +242,7 @@ void shim_main(uint64_t dtb)
 	uint64_t fill_on = rc ? 0 : ticks_fill(RED);
 	uint64_t mem_on = rc ? 0 : ticks_mem();
 	if (rc)
-		con_clear(RED);
+		con_clear(NAVY);
 
 	con_str("SHIM", "riva phase 2");
 	con_skip();
