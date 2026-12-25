@@ -11,6 +11,9 @@ launchd exec/xpcproxy stream) is overlaid at native panel resolution.
 
 Gated by sweetfb_noconsole=0: the normal boot image remains clean.  The
 shadow is only allocated for the 720x1280x24 riva panel geometry.
+
+CI retrigger after run 51766975627 was cancelled by GitHub before acquiring a
+macOS runner (no build steps were run).
 ---
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
 index 9936349..daf3980 100644
