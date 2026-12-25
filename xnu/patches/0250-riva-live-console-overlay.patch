@@ -1,0 +1,237 @@
+Subject: [PATCH] riva: overlay the live XNU console on the boot UI
+
+The santoni early framebuffer console is the only serial console and keeps
+drawing with sweetfb_noconsole=0, but the rendered boot UI (Apple logo plus
+its five-line log window) overwrites the panel at the first swap.  Mirror the
+24-bit early-console screen into a CPU shadow at the first UI swap, keep that
+shadow current, and composite its non-black text pixels over the rendered
+panel after every vsync.  Black stays transparent, so the Apple logo and the
+UI background remain visible while the complete kernel log (including the
+launchd exec/xpcproxy stream) is overlaid at native panel resolution.
+
+Gated by sweetfb_noconsole=0: the normal boot image remains clean.  The
+shadow is only allocated for the 720x1280x24 riva panel geometry.
+---
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 9936349..daf3980 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -44,6 +44,7 @@ extern "C" void sweet_busy_init(void);              /* iokit/Kernel/arm/SweetBus
+ extern "C" int sweet_console_copy_dirty(void *dst);
+ #if defined(SANTONI)
+ extern "C" void sweet_i2c1_backlight_set(int on);
++extern "C" void sweet_early_ui_shadow(void *va);
+ #endif
+ 
+ /*
+@@ -190,6 +191,12 @@ public:
+ 	void          flipBack(void);
+ 	IOBufferMemoryDescriptor *fCons;    /* console shadow frame (cached, contiguous) */
+ 	uint64_t      fConsPhys;
++#if defined(SANTONI)
++	IOBufferMemoryDescriptor *fEarlyCons;       /* live early-console shadow */
++	bool          fEarlyOverlayWanted;          /* sweetfb_noconsole=0 */
++	bool          fEarlyOverlay;                /* shadow armed at first UI swap */
++	void          overlayEarlyConsole(void);
++#endif
+ 	const uint8_t *fLastVA;       /* last directly scanned frame (panel window) */
+ 	uint32_t      fLastStride;
+ 	SweetSurface *fLastSurf;      /* keeps fLastVA alive */
+@@ -282,6 +289,11 @@ AppleCLCD::start(IOService *provider)
+ 	if (!IOService::start(provider)) {
+ 		return false;
+ 	}
++#if defined(SANTONI)
++	fEarlyCons = NULL;
++	fEarlyOverlayWanted = false;
++	fEarlyOverlay = false;
++#endif
+ 	topaz_modem_init();
+ 	sweet_busy_init();
+ 	PE_current_console(&video);
+@@ -475,6 +487,32 @@ AppleCLCD::start(IOService *provider)
+ 		}
+ 	}
+ #endif /* !SANTONI */
++#if defined(SANTONI)
++	/*
++	 * The early console is the only serial console on santoni.  With
++	 * sweetfb_noconsole=0 (the debug boot image) keep it visible over the
++	 * rendered boot UI: mirror its 24-bit screen in a CPU-owned shadow and
++	 * composite its text pixels in overlayEarlyConsole().  That preserves
++	 * the Apple logo/background and still gives the full kernel log.
++	 */
++	{
++		int noconsole = -1;
++		if (PE_parse_boot_argn("sweetfb_noconsole", &noconsole, sizeof(noconsole)) &&
++		    noconsole == 0 && fBpp == 3 && fPanelVA != 0 &&
++		    fWidth == 720 && fHeight == 1280 && fPanelStride == 2160) {
++			vm_size_t cons_size = (vm_size_t)fPanelStride * fHeight;
++			fEarlyCons = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
++			    kIODirectionInOut, cons_size, page_size);
++			if (fEarlyCons != NULL) {
++				fEarlyOverlayWanted = true;
++				IOLog("SWEET FB: early console overlay shadow %u bytes\n",
++				    (unsigned)cons_size);
++			} else {
++				IOLog("SWEET FB: early console overlay shadow allocation failed\n");
++			}
++		}
++	}
++#endif
+ 	/* Santoni's native 720p frame is smaller than the old 1080p bring-up. */
+ #if defined(SANTONI)
+ 	uint32_t hz = 30;
+@@ -602,6 +640,11 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		memcpy(fb->fShowHold, taken, sizeof(taken));
+ 		IOLockUnlock(fb->fLock);
+ 	}
++#if defined(SANTONI)
++	if (fb->fEarlyOverlay) {
++		fb->overlayEarlyConsole();
++	}
++#endif
+ 	sender->setTimeoutUS(SWEET_FB_VSYNC_US);
+ }
+ 
+@@ -1208,6 +1251,13 @@ AppleCLCD::present(const uint8_t *rec)
+ 		(void)mask;
+ 		return;
+ 	}
++#if defined(SANTONI)
++	if (fEarlyOverlayWanted && !fEarlyOverlay && fEarlyCons != NULL) {
++		sweet_early_ui_shadow((void *)fEarlyCons->getBytesNoCopy());
++		fEarlyOverlay = true;
++		IOLog("SWEET FB: early console overlay armed\n");
++	}
++#endif
+ 	fConsShown = false;
+ #if defined(SANTONI)
+     if (gpuPresent(rec)) return;
+@@ -1353,6 +1403,44 @@ AppleCLCD::present(const uint8_t *rec)
+ 	}
+ }
+ 
++#if defined(SANTONI)
++/*
++ * Composite the live early console over the rendered surface.  Black in the
++ * shadow is transparent, so the boot UI's Apple logo and background stay
++ * visible; white console text is drawn on top of them at panel resolution.
++ * The UI redraws its frame continuously, so this runs after every vsync and
++ * restores the still-current console screen.
++ */
++void
++AppleCLCD::overlayEarlyConsole(void)
++{
++	if (fEarlyCons == NULL || fPanelVA == 0 || fBpp != 3) {
++		return;
++	}
++	const volatile uint8_t *src =
++	    (const volatile uint8_t *)fEarlyCons->getBytesNoCopy();
++	volatile uint8_t *dst = (volatile uint8_t *)fPanelVA;
++	if (src == NULL) {
++		return;
++	}
++	for (uint32_t y = 0; y < fHeight; y++) {
++		const volatile uint8_t *s = src + (uint64_t)y * fPanelStride;
++		volatile uint8_t *d = dst + (uint64_t)y * fPanelStride;
++		for (uint32_t x = 0; x < fWidth * 3; x += 3) {
++			uint8_t b = s[x];
++			uint8_t g = s[x + 1];
++			uint8_t r = s[x + 2];
++			if ((b | g | r) != 0) {
++				d[x] = b;
++				d[x + 1] = g;
++				d[x + 2] = r;
++			}
++		}
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++#endif
++
+ bool
+ IOMobileFramebufferUserClient::initWithTask(task_t owningTask, void *securityID, UInt32 type)
+ {
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index 0940d2c..ac9ede8 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -12,7 +12,11 @@
+ #include <kern/misc_protos.h>
+ 
+ #if defined(SANTONI)
++void sweet_early_ui_shadow(void *va);
++
+ static volatile uint8_t *early_fb = (volatile uint8_t *)(uintptr_t)0x90001000;
++static volatile uint8_t *early_shadow;
++static unsigned int early_textonly;
+ #define EARLY_FB early_fb
+ #define EARLY_W 720u
+ #define EARLY_H 1280u
+@@ -23,13 +27,25 @@ static volatile uint8_t *early_fb = (volatile uint8_t *)(uintptr_t)0x90001000;
+ #define EARLY_ROWS (EARLY_H / EARLY_CELL_H)
+ #define EARLY_COLS (EARLY_W / EARLY_CELL_W)
+ 
+-static inline void early_pixel24(unsigned int x, unsigned int y, uint32_t c) {
+-	if (x >= EARLY_W || y >= EARLY_H) return;
+-	volatile uint8_t *p = EARLY_FB + (y * EARLY_STRIDE) + (x * 3);
++static inline void early_store_pixel24(volatile uint8_t *base,
++    unsigned int x, unsigned int y, uint32_t c) {
++	volatile uint8_t *p = base + (y * EARLY_STRIDE) + (x * 3);
+ 	p[0] = (uint8_t)(c & 0xff);        // Blue
+ 	p[1] = (uint8_t)((c >> 8) & 0xff); // Green
+ 	p[2] = (uint8_t)((c >> 16) & 0xff);// Red
+ }
++
++static inline void early_pixel24(unsigned int x, unsigned int y, uint32_t c) {
++	if (x >= EARLY_W || y >= EARLY_H) return;
++	/* Once the GUI owns the panel, keep the black console background out of
++	 * it: the overlay supplies the live text, the GUI keeps its own pixels. */
++	if (!early_textonly || c != 0) {
++		early_store_pixel24(EARLY_FB, x, y, c);
++	}
++	if (early_shadow != NULL) {
++		early_store_pixel24(early_shadow, x, y, c);
++	}
++}
+ #else
+ static volatile uint32_t *early_fb = (volatile uint32_t *)(uintptr_t)0x9c000000;
+ #define EARLY_FB early_fb
+@@ -196,6 +212,36 @@ sweet_early_relocate(uint64_t base)
+ 	sweet_early_mark(9, "kernel framebuffer VA live");
+ }
+ 
++#if defined(SANTONI)
++/*
++ * The GUI owns the panel from the first swap on.  Keep a 24-bit copy of the
++ * text console screen so SweetFramebuffer can composite its non-black pixels
++ * over the boot UI without replacing the Apple logo/background.  Mirror the
++ * current panel first, then keep the shadow (and any foreground text written
++ * directly to the panel) in sync.
++ */
++void
++sweet_early_ui_shadow(void *va)
++{
++	volatile uint8_t *shadow = (volatile uint8_t *)va;
++	if (shadow == NULL) {
++		early_shadow = NULL;
++		early_textonly = 0;
++		return;
++	}
++	for (unsigned int y = 0; y < EARLY_H; y++) {
++		volatile const uint8_t *s = early_fb + (uint64_t)y * EARLY_STRIDE;
++		volatile uint8_t *d = shadow + (uint64_t)y * EARLY_STRIDE;
++		for (unsigned int x = 0; x < EARLY_W * 3; x++) {
++			d[x] = s[x];
++		}
++	}
++	early_shadow = shadow;
++	early_textonly = 1;
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++#endif
++
+ void
+ sweet_early_disable(void)
+ {
