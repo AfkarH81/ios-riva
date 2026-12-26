@@ -1,0 +1,215 @@
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index 1d8643f..1af04c4 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -451,8 +451,10 @@ santoni_pe_psci_halt_restart(unsigned int type)
+ /*
+  * PM8937 RTC (pm8941-rtc regmap): control 0x6046, write 0x6040, read
+  * 0x6048, alarm control 0x6146. The counter is Unix seconds. The stock
+- * pm8xxx sequence pauses the alarm, stops the RTC, writes the low byte as
+- * zero, the upper three bytes, then the low byte, and restarts it.
++ * pm8xxx set_time sequence pauses the alarm, writes the low byte as zero,
++ * the upper three bytes, then the low byte, and restores the alarm. It
++ * does not stop/restart the RTC enable bit; doing that during early boot
++ * reset the phone on this board.
+  */
+ #define SANTONI_RTC_CTRL             0x6046U
+ #define SANTONI_RTC_WRITE            0x6040U
+@@ -494,57 +496,84 @@ santoni_rtc_read_raw(uint32_t *seconds)
+ static bool
+ santoni_rtc_write_raw(uint32_t seconds)
+ {
+-	uint8_t ctrl = 0, alarm = 0;
+-	bool have_ctrl, have_alarm, alarm_was_enabled = false;
+-	bool ok = true;
++	uint8_t alarm = 0;
++	bool alarm_was_enabled = false;
+ 
+-	have_alarm = santoni_spmi_read(SANTONI_RTC_ALARM_CTRL, &alarm);
+-	if (have_alarm && (alarm & SANTONI_RTC_ALARM_ENABLE)) {
++	if (santoni_spmi_read(SANTONI_RTC_ALARM_CTRL, &alarm) &&
++	    (alarm & SANTONI_RTC_ALARM_ENABLE)) {
+ 		alarm_was_enabled = true;
+-		ok = santoni_spmi_write(SANTONI_RTC_ALARM_CTRL,
+-		    (uint8_t)(alarm & ~SANTONI_RTC_ALARM_ENABLE));
+-	}
+-	have_ctrl = santoni_spmi_read(SANTONI_RTC_CTRL, &ctrl);
+-	if (ok && have_ctrl && (ctrl & SANTONI_RTC_ENABLE)) {
+-		ok = santoni_spmi_write(SANTONI_RTC_CTRL,
+-		    (uint8_t)(ctrl & ~SANTONI_RTC_ENABLE));
+-	}
+-	if (ok) {
+-		ok = santoni_spmi_write(SANTONI_RTC_WRITE, 0);
++		if (!santoni_spmi_write(SANTONI_RTC_ALARM_CTRL,
++		    (uint8_t)(alarm & ~SANTONI_RTC_ALARM_ENABLE))) {
++			return false;
++		}
+ 	}
+-	for (unsigned i = 1; ok && i < 4; ++i) {
+-		ok = santoni_spmi_write(SANTONI_RTC_WRITE + i,
+-		    (uint8_t)(seconds >> (8 * i)));
++	kprintf("SWEET RTC: writing seconds %u (alarm %#x)\n", seconds,
++	    alarm);
++	IODelay(2000000); /* let the persistent logger flush this line */
++	if (!santoni_spmi_write(SANTONI_RTC_WRITE, 0)) {
++		if (alarm_was_enabled) {
++			(void)santoni_spmi_write(SANTONI_RTC_ALARM_CTRL, alarm);
++		}
++		return false;
+ 	}
+-	if (ok) {
+-		ok = santoni_spmi_write(SANTONI_RTC_WRITE,
+-		    (uint8_t)(seconds & 0xff));
++	for (unsigned i = 1; i < 4; ++i) {
++		if (!santoni_spmi_write(SANTONI_RTC_WRITE + i,
++		    (uint8_t)(seconds >> (8 * i)))) {
++			if (alarm_was_enabled) {
++				(void)santoni_spmi_write(SANTONI_RTC_ALARM_CTRL,
++				    alarm);
++			}
++			return false;
++		}
+ 	}
+-	if (have_ctrl) {
+-		ctrl |= SANTONI_RTC_ENABLE;
+-		if (!santoni_spmi_write(SANTONI_RTC_CTRL, ctrl)) {
+-			ok = false;
++	if (!santoni_spmi_write(SANTONI_RTC_WRITE,
++	    (uint8_t)(seconds & 0xff))) {
++		if (alarm_was_enabled) {
++			(void)santoni_spmi_write(SANTONI_RTC_ALARM_CTRL, alarm);
+ 		}
++		return false;
+ 	}
++	kprintf("SWEET RTC: seconds registers written, alarm=%#x\n", alarm);
+ 	if (alarm_was_enabled) {
+ 		if (!santoni_spmi_write(SANTONI_RTC_ALARM_CTRL, alarm)) {
+-			ok = false;
++			return false;
+ 		}
+ 	}
+-	return ok;
++	uint32_t back = 0;
++	if (santoni_rtc_read_raw(&back)) {
++		kprintf("SWEET RTC: readback %u\n", back);
++	}
++	IODelay(1000000);
++	return true;
+ }
+ 
+-static bool
+-santoni_rtc_seed(uint32_t *seconds)
++bool
++santoni_rtc_seed_late(uint32_t *seconds)
+ {
+-	uint32_t seed = 0;
++	uint32_t seed = 0, current = 0;
++	uint8_t ctrl = 0;
+ 
+ 	if (!PE_parse_boot_argn("sweetrtc", &seed, sizeof(seed)) ||
+ 	    seed < SANTONI_RTC_MIN_EPOCH) {
+ 		return false;
+ 	}
++	if (santoni_rtc_read_raw(&current) && current >= SANTONI_RTC_MIN_EPOCH) {
++		*seconds = current;
++		return false;
++	}
++	kprintf("SWEET RTC: late seed for raw %u\n", current);
++	if (santoni_spmi_read(SANTONI_RTC_CTRL, &ctrl) &&
++	    !(ctrl & SANTONI_RTC_ENABLE)) {
++		kprintf("SWEET RTC: enabling RTC ctrl=%#x\n", ctrl);
++		IODelay(2000000);
++		if (!santoni_spmi_write(SANTONI_RTC_CTRL,
++		    (uint8_t)(ctrl | SANTONI_RTC_ENABLE))) {
++			kprintf("SWEET RTC: RTC enable failed\n");
++			return false;
++		}
++	}
+ 	if (!santoni_rtc_write_raw(seed)) {
+-		kprintf("SWEET RTC: seed write %u failed\n", seed);
++		kprintf("SWEET RTC: late seed write %u failed\n", seed);
+ 		return false;
+ 	}
+ 	kprintf("SWEET RTC: seeded PM8937 RTC to %u from sweetrtc boot arg\n",
+@@ -556,22 +585,9 @@ santoni_rtc_seed(uint32_t *seconds)
+ static bool
+ santoni_rtc_seconds(uint32_t *seconds)
+ {
+-	uint8_t ctrl;
+ 	uint32_t value = 0;
+ 
+-	/*
+-	 * The stock probe enables the RTC when its enable bit is clear.
+-	 * Keep that behavior so a cold boot with the PMIC RTC off starts
+-	 * counting instead of reading a frozen value.
+-	 */
+-	if (!santoni_spmi_read(SANTONI_RTC_CTRL, &ctrl)) {
+-		return false;
+-	}
+-	if (!(ctrl & SANTONI_RTC_ENABLE) &&
+-	    !santoni_spmi_write(SANTONI_RTC_CTRL,
+-	    (uint8_t)(ctrl | SANTONI_RTC_ENABLE))) {
+-		return false;
+-	}
++	/* Read-only: the RTC enable change is deferred to the late seed path. */
+ 	if (!santoni_rtc_read_raw(&value)) {
+ 		return false;
+ 	}
+@@ -758,11 +774,6 @@ IOPlatformExpert::getUTCTimeOfDay(clock_sec_t * secs, clock_nsec_t * nsecs)
+ 		*nsecs = 0;
+ 		return;
+ 	}
+-	if (santoni_rtc_seed(&rtc)) {
+-		*secs = (clock_sec_t)rtc;
+-		*nsecs = 0;
+-		return;
+-	}
+ 	if (!logged) {
+ 		logged = true;
+ 		kprintf("SWEET RTC: read failed; wall clock starts from boot time\n");
+diff --git a/iokit/Kernel/arm/SweetBattery.cpp b/iokit/Kernel/arm/SweetBattery.cpp
+index ba8a701..214f167 100644
+--- a/iokit/Kernel/arm/SweetBattery.cpp
++++ b/iokit/Kernel/arm/SweetBattery.cpp
+@@ -21,6 +21,10 @@ extern "C" int sweet_i2c1_init(void);
+ extern "C" int sweet_cpufreq_max(void);    /* bsd/dev/sweet_cpufreq.c */
+ extern "C" int sweet_i2c1_read(uint8_t addr, uint8_t reg, uint8_t *buf, unsigned len);
+ extern "C" int sweet_i2c1_write(uint8_t addr, uint8_t reg, const uint8_t *buf, unsigned len);
++#if defined(ARM64_BOARD_CONFIG_SANTONI)
++/* iokit/Kernel/IOPlatformExpert.cpp: deferred PM8937 RTC seed from boot arg. */
++extern bool santoni_rtc_seed_late(uint32_t *seconds);
++#endif
+ 
+ class SweetBattery : public IOPMPowerSource {
+ 	OSDeclareDefaultStructors(SweetBattery);
+@@ -37,6 +41,7 @@ private:
+ 	unsigned fDesignCapacity;
+ 	/* riva BQ27426/BQ25601: hold the last valid sample across I2C errors. */
+ 	bool fRivaHaveSample, fRivaStale, fRivaChargerValid, fRivaInitDone;
++	bool fRivaRtcSeedTried;
+ 	uint8_t fRivaChargerStatus;
+ 	unsigned fRivaChargerBad, fRivaInitAttempts, fRivaFailures;
+ 	unsigned fRivaPercent, fRivaMv;
+@@ -94,7 +99,7 @@ SweetBattery::init(OSDictionary *dictionary)
+ 	fLastMode = -1;
+ 	fDesignCapacity = 5020;
+ 	fRivaHaveSample = fRivaStale = false;
+-	fRivaChargerValid = fRivaInitDone = false;
++	fRivaChargerValid = fRivaInitDone = fRivaRtcSeedTried = false;
+ 	fRivaChargerStatus = 0;
+ 	fRivaChargerBad = fRivaInitAttempts = fRivaFailures = 0;
+ 	fRivaPercent = fRivaMv = 0;
+@@ -560,6 +565,13 @@ SweetBattery::timerFired(OSObject *owner, IOTimerEventSource *sender)
+ 	SweetBattery *self = OSDynamicCast(SweetBattery, owner);
+ 	if (self && self->fRunning) {
+ 		self->poll();
++#if defined(ARM64_BOARD_CONFIG_SANTONI)
++		if (self->fReal && !self->fRivaRtcSeedTried) {
++			uint32_t rtc = 0;
++			self->fRivaRtcSeedTried = true;
++			(void)santoni_rtc_seed_late(&rtc);
++		}
++#endif
+ 		sender->setTimeoutMS(10000);
+ 	}
+ }
