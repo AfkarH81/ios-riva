@@ -1,0 +1,655 @@
+diff --git a/bsd/dev/sweet_i2c1.c b/bsd/dev/sweet_i2c1.c
+index c6d8b28..3a370bc 100644
+--- a/bsd/dev/sweet_i2c1.c
++++ b/bsd/dev/sweet_i2c1.c
+@@ -1,8 +1,10 @@
+ /*
+  * topaz: polled FIFO I2C on QUP0 SE1 (battery bus: SM5602 fuel gauge 0x71,
+  * bq2589x-class charger 0x6a). Values from MakrSas/topaz-woa TopazBattery
+- * (hw.h, hwio.c) and Linux i2c-qcom-geni.c. Read-only use by SweetBattery.
+- * The SE1 RCG is not touched: DFS level 0 already runs from XO (TopazBattery).
++ * (hw.h, hwio.c) and Linux i2c-qcom-geni.c. The SE1 RCG is not touched:
++ * DFS level 0 already runs from XO (TopazBattery).
++ * riva (SANTONI): GPIO bit-bang battery bus; SweetBattery also writes the
++ * BQ25601 charger using the stock riva DT profile.
+  */
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <sys/param.h>
+@@ -17,6 +19,7 @@ extern bool santoni_spmi_read(uint32_t addr, uint8_t *out);
+ extern bool santoni_spmi_write(uint32_t addr, uint8_t value);
+ int sweet_i2c1_init(void);
+ int sweet_i2c1_read(uint8_t addr, uint8_t reg, uint8_t *buf, unsigned len);
++int sweet_i2c1_write(uint8_t addr, uint8_t reg, const uint8_t *buf, unsigned len);
+ void sweet_i2c1_backlight_set(int on);
+ void sweet_i2c1_backlight_set_level(uint32_t level);
+ void sweet_i2c1_backlight_step(int direction);
+@@ -68,8 +71,14 @@ void sweet_i2c1_backlight_step(int direction);
+ #define RIVA_TLMM_PULL_UP	0x03u
+ #define RIVA_TLMM_OE		(1u << 9)
+ #define RIVA_BL_BOOT_LEVEL	0x400u	/* half-scale DBV, comfortable default */
++#define RIVA_BATT_TIMING_US	15
++#define RIVA_BATT_RETRIES	3
+ 
+ static vm_offset_t riva_batt_tlmm;
++static LCK_GRP_DECLARE(riva_batt_grp, "riva_batt");
++static LCK_MTX_DECLARE(riva_batt_lock, &riva_batt_grp);
++static const char *riva_batt_error = "none";
++static unsigned riva_batt_ok, riva_batt_fail;
+ 
+ static inline uint32_t
+ riva_tlmm_io_read(vm_offset_t tlmm, uint32_t pin)
+@@ -100,82 +109,182 @@ riva_gpio_get(vm_offset_t tlmm, uint32_t pin)
+ 	return (int)(riva_tlmm_io_read(tlmm, pin) & 1u);
+ }
+ 
++/*
++ * Open-drain SCL: wait at most 40 us for a high input. The previous bus
++ * code sampled after a fixed delay and could leave the bus stuck low when
++ * a slave stretched the clock or an edge was missed. This mirrors the
++ * touch bit-bang that is known to work on riva.
++ */
++static bool
++riva_scl_high(vm_offset_t tlmm)
++{
++	riva_gpio_in(tlmm, RIVA_BATT_SCL);
++	for (int i = 0; i <= 40; ++i) {
++		if (riva_gpio_get(tlmm, RIVA_BATT_SCL)) {
++			return true;
++		}
++		if (i < 40) {
++			delay(1);
++		}
++	}
++	riva_batt_error = "SCL timeout";
++	return false;
++}
++
++/* Nine clocks plus a STOP release a slave that was interrupted mid-read. */
+ static void
+-riva_i2c_start(vm_offset_t tlmm)
++riva_i2c_recover(vm_offset_t tlmm)
+ {
+ 	riva_gpio_in(tlmm, RIVA_BATT_SDA);
+ 	riva_gpio_in(tlmm, RIVA_BATT_SCL);
+-	delay(5);
++	delay(RIVA_BATT_TIMING_US);
++	for (int i = 0; i < 9 && !riva_gpio_get(tlmm, RIVA_BATT_SDA); ++i) {
++		riva_gpio_out_low(tlmm, RIVA_BATT_SCL);
++		delay(RIVA_BATT_TIMING_US);
++		riva_gpio_in(tlmm, RIVA_BATT_SCL);
++		delay(RIVA_BATT_TIMING_US);
++	}
++	riva_gpio_out_low(tlmm, RIVA_BATT_SDA);
++	delay(RIVA_BATT_TIMING_US);
++	(void)riva_scl_high(tlmm);
++	delay(RIVA_BATT_TIMING_US);
++	riva_gpio_in(tlmm, RIVA_BATT_SDA);
++	delay(RIVA_BATT_TIMING_US);
++}
++
++static bool
++riva_i2c_start(vm_offset_t tlmm)
++{
++	riva_gpio_in(tlmm, RIVA_BATT_SDA);
++	if (!riva_scl_high(tlmm)) {
++		return false;
++	}
++	delay(RIVA_BATT_TIMING_US);
++	if (!riva_gpio_get(tlmm, RIVA_BATT_SDA)) {
++		riva_batt_error = "SDA stuck low";
++		return false;
++	}
+ 	riva_gpio_out_low(tlmm, RIVA_BATT_SDA);
+-	delay(5);
++	delay(RIVA_BATT_TIMING_US);
+ 	riva_gpio_out_low(tlmm, RIVA_BATT_SCL);
+-	delay(5);
++	delay(RIVA_BATT_TIMING_US);
++	return true;
+ }
+ 
+-static void
++static bool
+ riva_i2c_stop(vm_offset_t tlmm)
+ {
+ 	riva_gpio_out_low(tlmm, RIVA_BATT_SDA);
+-	delay(5);
+-	riva_gpio_in(tlmm, RIVA_BATT_SCL);
+-	delay(5);
++	delay(RIVA_BATT_TIMING_US);
++	bool ok = riva_scl_high(tlmm);
++	delay(RIVA_BATT_TIMING_US);
+ 	riva_gpio_in(tlmm, RIVA_BATT_SDA);
+-	delay(5);
++	delay(RIVA_BATT_TIMING_US);
++	return ok;
+ }
+ 
+ static bool
+-riva_i2c_write(vm_offset_t tlmm, uint8_t byte)
++riva_i2c_write_byte(vm_offset_t tlmm, uint8_t byte)
+ {
+-	for (int i = 7; i >= 0; i--) {
++	for (int i = 7; i >= 0; --i) {
+ 		if ((byte >> i) & 1) {
+ 			riva_gpio_in(tlmm, RIVA_BATT_SDA);
+ 		} else {
+ 			riva_gpio_out_low(tlmm, RIVA_BATT_SDA);
+ 		}
+-		delay(3);
+-		riva_gpio_in(tlmm, RIVA_BATT_SCL);
+-		delay(3);
++		delay(RIVA_BATT_TIMING_US);
++		if (!riva_scl_high(tlmm)) {
++			return false;
++		}
++		delay(RIVA_BATT_TIMING_US);
+ 		riva_gpio_out_low(tlmm, RIVA_BATT_SCL);
+-		delay(3);
++		delay(RIVA_BATT_TIMING_US);
+ 	}
+ 	riva_gpio_in(tlmm, RIVA_BATT_SDA);
+-	delay(3);
+-	riva_gpio_in(tlmm, RIVA_BATT_SCL);
+-	delay(3);
++	delay(RIVA_BATT_TIMING_US);
++	if (!riva_scl_high(tlmm)) {
++		return false;
++	}
++	delay(RIVA_BATT_TIMING_US);
+ 	bool ack = (riva_gpio_get(tlmm, RIVA_BATT_SDA) == 0);
+ 	riva_gpio_out_low(tlmm, RIVA_BATT_SCL);
+-	delay(3);
++	delay(RIVA_BATT_TIMING_US);
++	if (!ack) {
++		riva_batt_error = "NACK";
++	}
+ 	return ack;
+ }
+ 
+-static uint8_t
+-riva_i2c_read(vm_offset_t tlmm, bool ack)
++static bool
++riva_i2c_read_byte(vm_offset_t tlmm, uint8_t *out, bool ack)
+ {
+ 	uint8_t byte = 0;
+ 	riva_gpio_in(tlmm, RIVA_BATT_SDA);
+-	for (int i = 7; i >= 0; i--) {
+-		delay(3);
+-		riva_gpio_in(tlmm, RIVA_BATT_SCL);
+-		delay(3);
++	for (int i = 7; i >= 0; --i) {
++		delay(RIVA_BATT_TIMING_US);
++		if (!riva_scl_high(tlmm)) {
++			return false;
++		}
++		delay(RIVA_BATT_TIMING_US);
+ 		if (riva_gpio_get(tlmm, RIVA_BATT_SDA)) {
+ 			byte |= (1u << i);
+ 		}
+ 		riva_gpio_out_low(tlmm, RIVA_BATT_SCL);
++		delay(RIVA_BATT_TIMING_US);
+ 	}
+ 	if (ack) {
+ 		riva_gpio_out_low(tlmm, RIVA_BATT_SDA);
+ 	} else {
+ 		riva_gpio_in(tlmm, RIVA_BATT_SDA);
+ 	}
+-	delay(3);
+-	riva_gpio_in(tlmm, RIVA_BATT_SCL);
+-	delay(3);
++	delay(RIVA_BATT_TIMING_US);
++	if (!riva_scl_high(tlmm)) {
++		return false;
++	}
++	delay(RIVA_BATT_TIMING_US);
+ 	riva_gpio_out_low(tlmm, RIVA_BATT_SCL);
+-	delay(3);
+-	if (ack) {
+-		riva_gpio_in(tlmm, RIVA_BATT_SDA);
++	delay(RIVA_BATT_TIMING_US);
++	riva_gpio_in(tlmm, RIVA_BATT_SDA);
++	*out = byte;
++	return true;
++}
++
++static bool
++riva_i2c_read_once(uint8_t addr, uint8_t reg, uint8_t *buf, unsigned len)
++{
++	if (!riva_i2c_start(riva_batt_tlmm) ||
++	    !riva_i2c_write_byte(riva_batt_tlmm, (uint8_t)(addr << 1)) ||
++	    !riva_i2c_write_byte(riva_batt_tlmm, reg) ||
++	    !riva_i2c_start(riva_batt_tlmm) ||
++	    !riva_i2c_write_byte(riva_batt_tlmm, (uint8_t)((addr << 1) | 1))) {
++		(void)riva_i2c_stop(riva_batt_tlmm);
++		return false;
++	}
++	for (unsigned i = 0; i < len; ++i) {
++		if (!riva_i2c_read_byte(riva_batt_tlmm, &buf[i], i + 1 < len)) {
++			(void)riva_i2c_stop(riva_batt_tlmm);
++			return false;
++		}
++	}
++	return riva_i2c_stop(riva_batt_tlmm);
++}
++
++static bool
++riva_i2c_write_once(uint8_t addr, uint8_t reg, const uint8_t *buf, unsigned len)
++{
++	if (!riva_i2c_start(riva_batt_tlmm) ||
++	    !riva_i2c_write_byte(riva_batt_tlmm, (uint8_t)(addr << 1)) ||
++	    !riva_i2c_write_byte(riva_batt_tlmm, reg)) {
++		(void)riva_i2c_stop(riva_batt_tlmm);
++		return false;
++	}
++	for (unsigned i = 0; i < len; ++i) {
++		if (!riva_i2c_write_byte(riva_batt_tlmm, buf[i])) {
++			(void)riva_i2c_stop(riva_batt_tlmm);
++			return false;
++		}
+ 	}
+-	return byte;
++	return riva_i2c_stop(riva_batt_tlmm);
+ }
+ 
+ int
+@@ -191,6 +300,7 @@ sweet_i2c1_init(void)
+ 	}
+ 	riva_gpio_in(riva_batt_tlmm, RIVA_BATT_SDA);
+ 	riva_gpio_in(riva_batt_tlmm, RIVA_BATT_SCL);
++	delay(50);
+ 	printf("SWEET I2C1: riva battery bit-bang on GPIO18/19 ready (BQ27426 0x55, BQ25601 0x6b)\n");
+ 	/* A comfortable half-scale default; Volume Up/Down adjust further. */
+ 	sweet_i2c1_backlight_set_level(RIVA_BL_BOOT_LEVEL);
+@@ -203,22 +313,62 @@ sweet_i2c1_read(uint8_t addr, uint8_t reg, uint8_t *buf, unsigned len)
+ 	if (riva_batt_tlmm == 0 || buf == NULL || len == 0) {
+ 		return EINVAL;
+ 	}
+-	riva_i2c_start(riva_batt_tlmm);
+-	if (!riva_i2c_write(riva_batt_tlmm, (uint8_t)(addr << 1)) ||
+-	    !riva_i2c_write(riva_batt_tlmm, reg)) {
+-		riva_i2c_stop(riva_batt_tlmm);
+-		return ENXIO;
++	const char *last_error = "none";
++	for (unsigned attempt = 0; attempt < RIVA_BATT_RETRIES; ++attempt) {
++		lck_mtx_lock(&riva_batt_lock);
++		riva_batt_error = "none";
++		bool ok = riva_i2c_read_once(addr, reg, buf, len);
++		if (!ok) {
++			last_error = riva_batt_error;
++			riva_i2c_recover(riva_batt_tlmm);
++		}
++		lck_mtx_unlock(&riva_batt_lock);
++		if (ok) {
++			riva_batt_ok++;
++			return 0;
++		}
++		if (attempt + 1 < RIVA_BATT_RETRIES) {
++			delay(2);
++		}
+ 	}
+-	riva_i2c_start(riva_batt_tlmm);
+-	if (!riva_i2c_write(riva_batt_tlmm, (uint8_t)((addr << 1) | 1))) {
+-		riva_i2c_stop(riva_batt_tlmm);
+-		return ENXIO;
++	riva_batt_fail++;
++	if (riva_batt_fail <= 8 || (riva_batt_fail % 64) == 0) {
++		printf("SWEET I2C1: riva read %#x/%#x failed (%s) ok=%u fail=%u\n",
++		    addr, reg, last_error, riva_batt_ok, riva_batt_fail);
++	}
++	return ENXIO;
++}
++
++int
++sweet_i2c1_write(uint8_t addr, uint8_t reg, const uint8_t *buf, unsigned len)
++{
++	if (riva_batt_tlmm == 0 || buf == NULL || len == 0) {
++		return EINVAL;
+ 	}
+-	for (unsigned i = 0; i < len; i++) {
+-		buf[i] = riva_i2c_read(riva_batt_tlmm, i + 1 < len);
++	const char *last_error = "none";
++	for (unsigned attempt = 0; attempt < RIVA_BATT_RETRIES; ++attempt) {
++		lck_mtx_lock(&riva_batt_lock);
++		riva_batt_error = "none";
++		bool ok = riva_i2c_write_once(addr, reg, buf, len);
++		if (!ok) {
++			last_error = riva_batt_error;
++			riva_i2c_recover(riva_batt_tlmm);
++		}
++		lck_mtx_unlock(&riva_batt_lock);
++		if (ok) {
++			riva_batt_ok++;
++			return 0;
++		}
++		if (attempt + 1 < RIVA_BATT_RETRIES) {
++			delay(2);
++		}
+ 	}
+-	riva_i2c_stop(riva_batt_tlmm);
+-	return 0;
++	riva_batt_fail++;
++	if (riva_batt_fail <= 8 || (riva_batt_fail % 64) == 0) {
++		printf("SWEET I2C1: riva write %#x/%#x failed (%s) ok=%u fail=%u\n",
++		    addr, reg, last_error, riva_batt_ok, riva_batt_fail);
++	}
++	return ENXIO;
+ }
+ 
+ /*
+diff --git a/iokit/Kernel/arm/SweetBattery.cpp b/iokit/Kernel/arm/SweetBattery.cpp
+index 7486a28..ba8a701 100644
+--- a/iokit/Kernel/arm/SweetBattery.cpp
++++ b/iokit/Kernel/arm/SweetBattery.cpp
+@@ -1,8 +1,9 @@
+ /*
+  * Built-in iOS battery bring-up service. Default: 100%, AC, not charging.
+- * sweetbattery=1: read-only PM6150 polling every 30 seconds; voltage-derived
+- * SOC is an UNCALIBRATED estimate, not a replacement for the Linux QG algo.
+- * See report.md for binary evidence, register provenance and integration.
++ * riva (SANTONI): BQ27426 gauge and BQ25601 charger sampled every 10 s; the
++ * charger is initialized from the stock riva DT USB profile. Other boards
++ * use the PM6150 estimate, whose SOC is an UNCALIBRATED estimate, not a
++ * replacement for the Linux QG algo.
+  */
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <device/device_types.h> /* io_buf_ptr_t for private OSKext headers */
+@@ -19,6 +20,7 @@ extern "C" int sweet_spmi_read(unsigned sid, unsigned addr, uint8_t *out);
+ extern "C" int sweet_i2c1_init(void);
+ extern "C" int sweet_cpufreq_max(void);    /* bsd/dev/sweet_cpufreq.c */
+ extern "C" int sweet_i2c1_read(uint8_t addr, uint8_t reg, uint8_t *buf, unsigned len);
++extern "C" int sweet_i2c1_write(uint8_t addr, uint8_t reg, const uint8_t *buf, unsigned len);
+ 
+ class SweetBattery : public IOPMPowerSource {
+ 	OSDeclareDefaultStructors(SweetBattery);
+@@ -33,6 +35,13 @@ private:
+ 	bool fTimerAdded, fRunning, fReal;
+ 	int fLastMode;
+ 	unsigned fDesignCapacity;
++	/* riva BQ27426/BQ25601: hold the last valid sample across I2C errors. */
++	bool fRivaHaveSample, fRivaStale, fRivaChargerValid, fRivaInitDone;
++	uint8_t fRivaChargerStatus;
++	unsigned fRivaChargerBad, fRivaInitAttempts, fRivaFailures;
++	unsigned fRivaPercent, fRivaMv;
++	int fRivaMa;
++	bool fRivaExternal, fRivaCharging, fRivaFull, fRivaCurrentValid;
+ 	void putNumber(const char *key, UInt32 value);
+ 	void putBool(const char *key, bool value);
+ 	void publish(unsigned percent, unsigned mv, int ma, bool external,
+@@ -41,6 +50,8 @@ private:
+ 	bool pollTopaz(void);
+ #if defined(ARM64_BOARD_CONFIG_SANTONI)
+ 	bool pollRiva(void);
++	bool pollRivaOnce(void);
++	bool initRivaCharger(void);
+ #endif
+ 	static void timerFired(OSObject *owner, IOTimerEventSource *sender);
+ 	static IOReturn stopPolling(OSObject *owner, void *, void *, void *, void *);
+@@ -82,6 +93,13 @@ SweetBattery::init(OSDictionary *dictionary)
+ 	}
+ 	fLastMode = -1;
+ 	fDesignCapacity = 5020;
++	fRivaHaveSample = fRivaStale = false;
++	fRivaChargerValid = fRivaInitDone = false;
++	fRivaChargerStatus = 0;
++	fRivaChargerBad = fRivaInitAttempts = fRivaFailures = 0;
++	fRivaPercent = fRivaMv = 0;
++	fRivaMa = 0;
++	fRivaExternal = fRivaCharging = fRivaFull = fRivaCurrentValid = false;
+ 	return true;
+ }
+ 
+@@ -139,6 +157,7 @@ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
+ 	putBool("SweetBatterySOCEstimated", measured);
+ 	putBool("SweetBatteryTemperatureEstimated", true);
+ 	putBool("SweetBatteryFallback", !measured);
++	putBool("SweetBatteryStale", fRivaStale || !measured);
+ 	putNumber("SweetBatteryPercent", percent);
+ 
+ 	/* IOPMCopyBatteryInfo's per-source compatibility dictionary. */
+@@ -264,61 +283,219 @@ SweetBattery::pollTopaz(void)
+ 
+ #if defined(ARM64_BOARD_CONFIG_SANTONI)
+ /*
+- * riva: BQ27426 gauge at 0x55 and BQ25601 charger at 0x6b on i2c-5.
+- * Both sit on GPIO18/19; sweet_i2c1.c now maps that bus and bit-bangs it.
+- * The gauge is little-endian (bq27xxx map): SOC 0x1c, voltage 0x04,
+- * average current 0x10. The charger status 0x08 gives VBUS and CHRG_STAT.
++ * riva: BQ27426 gauge at 0x55 and BQ25601 charger at 0x6b on the battery
++ * bus (GPIO18/19 bit-bang). Gauge registers are little-endian: SOC 0x1c
++ * (one byte), voltage 0x04 (mV), average current 0x10 (signed mA; positive
++ * means charging), flags 0x06 (bit 9 FC, bit 8 CHG). The charger status at
++ * 0x08 has VBUS in bits 7:5, CHRG in bits 4:3 and PG in bit 2.
+  */
++static bool
++rivaReadReg(uint8_t addr, uint8_t reg, uint8_t *buf, unsigned len)
++{
++	for (unsigned attempt = 0; attempt < 2; ++attempt) {
++		if (sweet_i2c1_read(addr, reg, buf, len) == 0) {
++			return true;
++		}
++		IODelay(1000);
++	}
++	return false;
++}
++
++static bool
++rivaWriteCharger(uint8_t reg, uint8_t mask, uint8_t value,
++    uint8_t verifyMask)
++{
++	uint8_t old = 0, next, back = 0;
++	if (!rivaReadReg(0x6b, reg, &old, 1)) {
++		return false;
++	}
++	next = (uint8_t)((old & ~mask) | (value & mask));
++	if (next != old) {
++		bool written = false;
++		for (unsigned attempt = 0; attempt < 3; ++attempt) {
++			if (sweet_i2c1_write(0x6b, reg, &next, 1) == 0) {
++				written = true;
++				break;
++			}
++			IODelay(2000);
++		}
++		if (!written) {
++			return false;
++		}
++	}
++	if (!rivaReadReg(0x6b, reg, &back, 1)) {
++		return false;
++	}
++	return (back & verifyMask) == (value & verifyMask);
++}
++
+ bool
+-SweetBattery::pollRiva(void)
++SweetBattery::initRivaCharger(void)
+ {
+-	uint8_t v[2], status = 0;
+-	int soc, mv, raw, ma = 0;
+-	if (sweet_i2c1_read(0x55, 0x1c, v, 2) != 0) {
++	uint8_t regs[12];
++	for (unsigned i = 0; i < sizeof(regs); ++i) {
++		if (!rivaReadReg(0x6b, (uint8_t)i, &regs[i], 1)) {
++			IOLog("SWEET BATTERY: riva charger probe failed at reg %#x\n", i);
++			return false;
++		}
++	}
++	IOLog("SWEET BATTERY: riva charger before %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
++	    regs[0], regs[1], regs[2], regs[3], regs[4], regs[5],
++	    regs[6], regs[7], regs[8], regs[9], regs[10], regs[11]);
++	/*
++	 * Stock riva DT USB profile: IINLIM 500 mA (REG00=0x04), ICHG
++	 * 480 mA (REG02=0x08), IPRECHG 240 mA and ITERM 60 mA (REG03=0x30),
++	 * VREG 4.4 V (REG04=0x88), termination enabled with the watchdog
++	 * disabled (REG05=0x80), OVP 6.5 V, boost 5 V and VINDPM 4.4 V
++	 * (REG06=0x55), BATFET on, charger enabled (REG01). Read-modify-write
++	 * keeps the bootloader's remaining fields.
++	 */
++	static const struct {
++		uint8_t reg, mask, value, verify;
++	} writes[] = {
++		{ 0x05, 0xb0, 0x80, 0xb0 }, /* EN_TERM=1, watchdog off */
++		{ 0x03, 0xff, 0x30, 0xff }, /* precharge/termination current */
++		{ 0x04, 0xf8, 0x88, 0xf8 }, /* VREG = 4400 mV */
++		{ 0x00, 0xff, 0x04, 0xff }, /* HIZ off, IINLIM = 500 mA */
++		{ 0x02, 0x3f, 0x08, 0x3f }, /* ICHG = 480 mA */
++		{ 0x06, 0xff, 0x55, 0xff }, /* OVP/BOOSTV/VINDPM */
++		{ 0x0a, 0x03, 0x03, 0x03 }, /* mask VINDPM/IINDPM interrupts */
++		{ 0x07, 0x20, 0x00, 0x20 }, /* BATFET on */
++		{ 0x01, 0x70, 0x50, 0x30 }, /* WDT reset, OTG off, charger on */
++	};
++	bool ok = true;
++	for (unsigned i = 0; i < sizeof(writes) / sizeof(writes[0]); ++i) {
++		if (!rivaWriteCharger(writes[i].reg, writes[i].mask,
++		    writes[i].value, writes[i].verify)) {
++			IOLog("SWEET BATTERY: riva charger write reg %#x failed\n",
++			    writes[i].reg);
++			ok = false;
++			break;
++		}
++	}
++	if (ok) {
++		for (unsigned i = 0; i < sizeof(regs); ++i) {
++			(void)rivaReadReg(0x6b, (uint8_t)i, &regs[i], 1);
++		}
++		IOLog("SWEET BATTERY: riva charger after %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
++		    regs[0], regs[1], regs[2], regs[3], regs[4], regs[5],
++		    regs[6], regs[7], regs[8], regs[9], regs[10], regs[11]);
++	}
++	IOLog("SWEET BATTERY: riva charger init %s\n", ok ? "ok" : "failed");
++	return ok;
++}
++
++bool
++SweetBattery::pollRivaOnce(void)
++{
++	uint8_t v[2], flags[2], status = 0;
++	int soc, mv, raw = 0, ma = 0;
++	bool currentOk, flagsOk, chargerOk;
++
++	if (!rivaReadReg(0x55, 0x1c, v, 1)) {
+ 		return false;
+ 	}
+-	soc = (int)(v[0] | ((uint16_t)v[1] << 8));
++	soc = v[0];
+ 	if (soc < 0 || soc > 100) {
+ 		return false;
+ 	}
+-	if (sweet_i2c1_read(0x55, 0x04, v, 2) != 0) {
++	if (!rivaReadReg(0x55, 0x04, v, 2)) {
+ 		return false;
+ 	}
+ 	mv = (int)(v[0] | ((uint16_t)v[1] << 8));
+ 	if (mv < 2800 || mv > 4600) {
+ 		return false;
+ 	}
+-	bool external = false, capable = false, charging = false, full = false;
+-	if (sweet_i2c1_read(0x6b, 0x08, &status, 1) == 0) {
+-		unsigned vbus = (status >> 5) & 7u;
+-		unsigned chrg = (status >> 3) & 3u;
+-		external = vbus != 0 && vbus != 7;
+-		capable = external;
+-		charging = external && (chrg == 1 || chrg == 2);
+-		full = external && chrg == 3;
++	if (!fRivaInitDone && fRivaInitAttempts < 3) {
++		fRivaInitAttempts++;
++		fRivaInitDone = initRivaCharger();
+ 	}
+-	if (sweet_i2c1_read(0x55, 0x10, v, 2) == 0) {
++	currentOk = rivaReadReg(0x55, 0x10, v, 2);
++	if (currentOk) {
+ 		raw = (int)(v[0] | ((uint16_t)v[1] << 8));
+ 		if (raw & 0x8000) {
+ 			raw -= 0x10000;
+ 		}
+-		ma = -raw; /* BQ27426 current is negative while charging. */
++		/* BQ27426 Current(): positive means charging. */
++		ma = raw;
++	}
++	flagsOk = rivaReadReg(0x55, 0x06, flags, 2);
++	unsigned flagWord = flagsOk ?
++	    (unsigned)(flags[0] | ((uint16_t)flags[1] << 8)) : 0;
++	chargerOk = rivaReadReg(0x6b, 0x08, &status, 1);
++	if (chargerOk) {
++		fRivaChargerValid = true;
++		fRivaChargerStatus = status;
++		fRivaChargerBad = 0;
++	} else if (fRivaChargerValid) {
++		if (++fRivaChargerBad >= 3) {
++			fRivaChargerValid = false;
++		} else {
++			status = fRivaChargerStatus;
++		}
+ 	}
+-	if (!external && ma > 50) {
++	bool external = false, capable = false, charging = false, full = false;
++	if (fRivaChargerValid) {
++		unsigned vbus = (status >> 5) & 7u;
++		unsigned chrg = (status >> 3) & 3u;
++		external = vbus != 0 && vbus != 7 && (status & 0x04u);
++		capable = external;
++		charging = external && (chrg == 1 || chrg == 2);
++		if (external && flagsOk) {
++			full = (flagWord & 0x0200u) != 0; /* gauge FC */
++		} else if (external && chrg == 3 && soc >= 99) {
++			full = true;
++		}
++	} else if (currentOk && ma > 20) {
++		/* No charger status: positive gauge current means charging. */
+ 		external = capable = charging = true;
+ 	}
+-	if (soc >= 100 && charging) {
+-		full = true;
++	if (full) {
++		charging = false;
+ 	}
++	fRivaPercent = (unsigned)soc;
++	fRivaMv = (unsigned)mv;
++	fRivaMa = ma;
++	fRivaExternal = external;
++	fRivaCharging = charging;
++	fRivaFull = full;
++	fRivaCurrentValid = currentOk;
+ 	fDesignCapacity = 3000; /* riva: 3000 mAh design; BQ27426 learns ~2662 */
+-	publish((unsigned)soc, (unsigned)mv, ma, external, capable, charging, full, true, true);
++	fRivaHaveSample = true;
++	fRivaStale = false;
++	publish(fRivaPercent, fRivaMv, fRivaMa, external, capable, charging,
++	    full, true, currentOk);
+ 	static unsigned logs;
+ 	if (logs++ % 20 == 0) {
+-		IOLog("SWEET BATTERY: riva %d%% %dmV %dmA external=%d charging=%d full=%d status=%#x\n",
+-		    soc, mv, ma, external, charging, full, status);
++		IOLog("SWEET BATTERY: riva %d%% %dmV raw=%dmA external=%d charging=%d full=%d status=%#x flags=%#x\n",
++		    soc, mv, raw, external, charging, full, status,
++		    flagsOk ? flagWord : 0);
+ 	}
+ 	return true;
+ }
++
++bool
++SweetBattery::pollRiva(void)
++{
++	for (unsigned attempt = 0; attempt < 2; ++attempt) {
++		if (pollRivaOnce()) {
++			return true;
++		}
++		IODelay(2000);
++	}
++	if (fRivaHaveSample) {
++		fRivaFailures++;
++		if (fRivaFailures <= 4 || (fRivaFailures % 64) == 0) {
++			IOLog("SWEET BATTERY: riva I2C sample failed, holding %u%% %umV (failures=%u)\n",
++			    fRivaPercent, fRivaMv, fRivaFailures);
++		}
++		fRivaStale = true;
++		publish(fRivaPercent, fRivaMv, fRivaMa, fRivaExternal, fRivaExternal,
++		    fRivaCharging, fRivaFull, true, fRivaCurrentValid);
++		return true;
++	}
++	return false;
++}
+ #endif
+ 
+ void
