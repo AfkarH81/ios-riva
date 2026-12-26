@@ -1,8 +1,8 @@
 diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
-index 1d8643f..76f779d 100644
+index 1d8643f..292090b 100644
 --- a/iokit/Kernel/IOPlatformExpert.cpp
 +++ b/iokit/Kernel/IOPlatformExpert.cpp
-@@ -451,8 +451,11 @@ santoni_pe_psci_halt_restart(unsigned int type)
+@@ -451,8 +451,12 @@ santoni_pe_psci_halt_restart(unsigned int type)
  /*
   * PM8937 RTC (pm8941-rtc regmap): control 0x6046, write 0x6040, read
   * 0x6048, alarm control 0x6146. The counter is Unix seconds. The stock
@@ -13,10 +13,11 @@ index 1d8643f..76f779d 100644
 + * does not stop/restart the RTC enable bit; doing that during early boot
 + * reset the phone on this board. Seeding is deferred to the battery timer
 + * so userland and the persistent logger are running before any write.
++ * CI retry after the previous run was cancelled without a runner.
   */
  #define SANTONI_RTC_CTRL             0x6046U
  #define SANTONI_RTC_WRITE            0x6040U
-@@ -494,57 +497,84 @@ santoni_rtc_read_raw(uint32_t *seconds)
+@@ -494,57 +498,84 @@ santoni_rtc_read_raw(uint32_t *seconds)
  static bool
  santoni_rtc_write_raw(uint32_t seconds)
  {
@@ -132,7 +133,7 @@ index 1d8643f..76f779d 100644
  		return false;
  	}
  	kprintf("SWEET RTC: seeded PM8937 RTC to %u from sweetrtc boot arg\n",
-@@ -556,22 +586,9 @@ santoni_rtc_seed(uint32_t *seconds)
+@@ -556,22 +587,9 @@ santoni_rtc_seed(uint32_t *seconds)
  static bool
  santoni_rtc_seconds(uint32_t *seconds)
  {
@@ -156,7 +157,7 @@ index 1d8643f..76f779d 100644
  	if (!santoni_rtc_read_raw(&value)) {
  		return false;
  	}
-@@ -758,11 +775,6 @@ IOPlatformExpert::getUTCTimeOfDay(clock_sec_t * secs, clock_nsec_t * nsecs)
+@@ -758,11 +776,6 @@ IOPlatformExpert::getUTCTimeOfDay(clock_sec_t * secs, clock_nsec_t * nsecs)
  		*nsecs = 0;
  		return;
  	}
