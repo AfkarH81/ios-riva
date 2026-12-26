@@ -1,0 +1,168 @@
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index b9ef712..8f22d53 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -447,6 +447,122 @@ santoni_pe_psci_halt_restart(unsigned int type)
+ 	}
+ 	return -1;
+ }
++
++/*
++ * PM8937 RTC (pm8941-rtc regmap): control 0x6046, write 0x6040, read
++ * 0x6048, alarm control 0x6146. The counter is Unix seconds. The stock
++ * pm8xxx sequence pauses the alarm, stops the RTC, writes the low byte as
++ * zero, the upper three bytes, then the low byte, and restarts it.
++ */
++#define SANTONI_RTC_CTRL             0x6046U
++#define SANTONI_RTC_WRITE            0x6040U
++#define SANTONI_RTC_READ             0x6048U
++#define SANTONI_RTC_ALARM_CTRL       0x6146U
++#define SANTONI_RTC_ENABLE           0x80U
++#define SANTONI_RTC_ALARM_ENABLE     0x80U
++#define SANTONI_RTC_MIN_EPOCH        946684800U /* 2000-01-01 Unix */
++
++static bool
++santoni_rtc_read_raw(uint32_t *seconds)
++{
++	uint8_t b[4], lsb;
++
++	for (unsigned i = 0; i < 4; ++i) {
++		if (!santoni_spmi_read(SANTONI_RTC_READ + i, &b[i])) {
++			return false;
++		}
++	}
++	if (!santoni_spmi_read(SANTONI_RTC_READ, &lsb)) {
++		return false;
++	}
++	if (lsb < b[0]) {
++		/* The low byte wrapped while the block was being read. */
++		for (unsigned i = 0; i < 4; ++i) {
++			if (!santoni_spmi_read(SANTONI_RTC_READ + i, &b[i])) {
++				return false;
++			}
++		}
++		if (!santoni_spmi_read(SANTONI_RTC_READ, &lsb) || lsb < b[0]) {
++			return false;
++		}
++	}
++	*seconds = (uint32_t)b[0] | ((uint32_t)b[1] << 8) |
++	    ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
++	return true;
++}
++
++static bool
++santoni_rtc_write_raw(uint32_t seconds)
++{
++	uint8_t ctrl = 0, alarm = 0;
++	bool have_ctrl, have_alarm, alarm_was_enabled = false;
++	bool ok = true;
++
++	have_alarm = santoni_spmi_read(SANTONI_RTC_ALARM_CTRL, &alarm);
++	if (have_alarm && (alarm & SANTONI_RTC_ALARM_ENABLE)) {
++		alarm_was_enabled = true;
++		ok = santoni_spmi_write(SANTONI_RTC_ALARM_CTRL,
++		    (uint8_t)(alarm & ~SANTONI_RTC_ALARM_ENABLE));
++	}
++	have_ctrl = santoni_spmi_read(SANTONI_RTC_CTRL, &ctrl);
++	if (ok && have_ctrl && (ctrl & SANTONI_RTC_ENABLE)) {
++		ok = santoni_spmi_write(SANTONI_RTC_CTRL,
++		    (uint8_t)(ctrl & ~SANTONI_RTC_ENABLE));
++	}
++	if (ok) {
++		ok = santoni_spmi_write(SANTONI_RTC_WRITE, 0);
++	}
++	for (unsigned i = 1; ok && i < 4; ++i) {
++		ok = santoni_spmi_write(SANTONI_RTC_WRITE + i,
++		    (uint8_t)(seconds >> (8 * i)));
++	}
++	if (ok) {
++		ok = santoni_spmi_write(SANTONI_RTC_WRITE,
++		    (uint8_t)(seconds & 0xff));
++	}
++	if (have_ctrl) {
++		ctrl |= SANTONI_RTC_ENABLE;
++		if (!santoni_spmi_write(SANTONI_RTC_CTRL, ctrl)) {
++			ok = false;
++		}
++	}
++	if (alarm_was_enabled) {
++		if (!santoni_spmi_write(SANTONI_RTC_ALARM_CTRL, alarm)) {
++			ok = false;
++		}
++	}
++	return ok;
++}
++
++static bool
++santoni_rtc_seconds(uint32_t *seconds)
++{
++	uint8_t ctrl;
++	uint32_t value = 0;
++
++	/*
++	 * The stock probe enables the RTC when its enable bit is clear.
++	 * Keep that behavior so a cold boot with the PMIC RTC off starts
++	 * counting instead of reading a frozen value.
++	 */
++	if (!santoni_spmi_read(SANTONI_RTC_CTRL, &ctrl)) {
++		return false;
++	}
++	if (!(ctrl & SANTONI_RTC_ENABLE) &&
++	    !santoni_spmi_write(SANTONI_RTC_CTRL,
++	    (uint8_t)(ctrl | SANTONI_RTC_ENABLE))) {
++		return false;
++	}
++	if (!santoni_rtc_read_raw(&value)) {
++		return false;
++	}
++	if (value < SANTONI_RTC_MIN_EPOCH) {
++		kprintf("SWEET RTC: raw %u is before 2000; ignoring\n", value);
++		return false;
++	}
++	*seconds = value;
++	return true;
++}
+ #endif
+ 
+ int
+@@ -610,6 +726,24 @@ IOPlatformExpert::platformAdjustService(IOService */*service*/)
+ void
+ IOPlatformExpert::getUTCTimeOfDay(clock_sec_t * secs, clock_nsec_t * nsecs)
+ {
++#if defined(ARM64_BOARD_CONFIG_SANTONI)
++	uint32_t rtc = 0;
++	static bool logged;
++
++	if (santoni_rtc_seconds(&rtc)) {
++		if (!logged) {
++			logged = true;
++			kprintf("SWEET RTC: PM8937 RTC %u seconds\n", rtc);
++		}
++		*secs = (clock_sec_t)rtc;
++		*nsecs = 0;
++		return;
++	}
++	if (!logged) {
++		logged = true;
++		kprintf("SWEET RTC: read failed; wall clock starts from boot time\n");
++	}
++#endif
+ 	*secs = getGMTTimeOfDay();
+ 	*nsecs = 0;
+ }
+@@ -617,6 +751,15 @@ IOPlatformExpert::getUTCTimeOfDay(clock_sec_t * secs, clock_nsec_t * nsecs)
+ void
+ IOPlatformExpert::setUTCTimeOfDay(clock_sec_t secs, __unused clock_nsec_t nsecs)
+ {
++#if defined(ARM64_BOARD_CONFIG_SANTONI)
++	if (secs >= (clock_sec_t)SANTONI_RTC_MIN_EPOCH &&
++	    secs <= (clock_sec_t)0xffffffffLL) {
++		if (santoni_rtc_write_raw((uint32_t)secs)) {
++			return;
++		}
++		kprintf("SWEET RTC: set to %lld failed\n", (long long)secs);
++	}
++#endif
+ 	setGMTTimeOfDay(secs);
+ }
+ 
