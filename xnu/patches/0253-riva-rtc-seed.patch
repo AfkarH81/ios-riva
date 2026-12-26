@@ -1,0 +1,42 @@
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index 8f22d53..1d8643f 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -534,6 +534,25 @@ santoni_rtc_write_raw(uint32_t seconds)
+ 	return ok;
+ }
+ 
++static bool
++santoni_rtc_seed(uint32_t *seconds)
++{
++	uint32_t seed = 0;
++
++	if (!PE_parse_boot_argn("sweetrtc", &seed, sizeof(seed)) ||
++	    seed < SANTONI_RTC_MIN_EPOCH) {
++		return false;
++	}
++	if (!santoni_rtc_write_raw(seed)) {
++		kprintf("SWEET RTC: seed write %u failed\n", seed);
++		return false;
++	}
++	kprintf("SWEET RTC: seeded PM8937 RTC to %u from sweetrtc boot arg\n",
++	    seed);
++	*seconds = seed;
++	return true;
++}
++
+ static bool
+ santoni_rtc_seconds(uint32_t *seconds)
+ {
+@@ -739,6 +758,11 @@ IOPlatformExpert::getUTCTimeOfDay(clock_sec_t * secs, clock_nsec_t * nsecs)
+ 		*nsecs = 0;
+ 		return;
+ 	}
++	if (santoni_rtc_seed(&rtc)) {
++		*secs = (clock_sec_t)rtc;
++		*nsecs = 0;
++		return;
++	}
+ 	if (!logged) {
+ 		logged = true;
+ 		kprintf("SWEET RTC: read failed; wall clock starts from boot time\n");
