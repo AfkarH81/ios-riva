@@ -13,7 +13,7 @@ index 1d8643f..292090b 100644
 + * does not stop/restart the RTC enable bit; doing that during early boot
 + * reset the phone on this board. Seeding is deferred to the battery timer
 + * so userland and the persistent logger are running before any write.
-+ * CI retry1 2026-12-26 14:18 UTC after runner cancellation.
++ * CI retry2 2026-12-26 14:36 UTC after runner cancellation.
   */
  #define SANTONI_RTC_CTRL             0x6046U
  #define SANTONI_RTC_WRITE            0x6040U
