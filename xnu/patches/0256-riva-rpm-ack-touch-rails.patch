@@ -141,7 +141,7 @@ index 79efc45..0af6eef 100644
  /*
 - * Shared reply parse: records {type, len, data} after the 8-byte "req"
 - * header; "msg#" must echo our id, "err" carries text.
-+ * Stock rpm-smd.c parses an ACK as struct msm_rpm_ack_msg:
++ * Stock rpm-smd.c parses an ACK as struct msm_rpm_ack_msg (CI retry 2026-12-29 08:25 UTC):
 + *
 + *   uint32_t req, req_len, rsc_id, msg_len, id_ack;
 + *
