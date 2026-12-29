@@ -1,0 +1,642 @@
+diff --git a/bsd/dev/santoni_sdhci.c b/bsd/dev/santoni_sdhci.c
+index b3bfbc9..79efc45 100644
+--- a/bsd/dev/santoni_sdhci.c
++++ b/bsd/dev/santoni_sdhci.c
+@@ -2827,6 +2827,7 @@ santoni_sdhci_init(void)
+ 
+ static char santoni_log_ring[SANTONI_LOG_SIZE];
+ static _Atomic uint64_t santoni_log_total;
++static volatile int santoni_log_flushed;
+ static int santoni_log_chan;
+ 
+ /* Called for all console output from any context: never blocks */
+@@ -2909,6 +2910,7 @@ santoni_log_thread(__unused void *arg, __unused wait_result_t wr)
+ 			return;
+ 		}
+ 		flushed = total;
++		santoni_log_flushed = 1;
+ 	}
+ }
+ 
+@@ -2928,6 +2930,26 @@ santoni_log_start(void)
+ 	}
+ }
+ 
++/*
++ * Used by the late PM8937 RTC seed: do not write the RTC until the console
++ * log flusher has committed at least one header, so a reset during the write
++ * still leaves the last RTC step in the SYSTEM partition log.
++ */
++bool
++santoni_log_enabled(void)
++{
++	uint32_t on = 0;
++
++	PE_parse_boot_argn("sweetlog", &on, sizeof(on));
++	return on && se.log_ok;
++}
++
++bool
++santoni_log_ready(void)
++{
++	return santoni_log_flushed != 0;
++}
++
+ /*
+  * SANTONI physical buttons and touchscreen handler.
+  *
+@@ -2989,7 +3011,10 @@ static struct {
+ #define SPMI_CORE_PHYS          0x0200f000UL
+ #define SPMI_CHNLS_PHYS         0x02400000UL
+ #define SPMI_OBS_PHYS           0x02c00000UL
++#define SPMI_CNFG_PHYS          0x0200a000UL
+ #define SPMI_APID_MAX           256
++#define SPMI_OWNERSHIP_REG(n)   (0x0700U + 4U * (uint32_t)(n))
++#define SPMI_EE_AP              0U
+ #define SPMI_CMD_EXT_READL      (1U << 27)
+ #define SPMI_CMD_EXT_WRITEL     0U
+ #define SPMI_STATUS_DONE        (1U << 0)
+@@ -3200,16 +3225,21 @@ static LCK_GRP_DECLARE(santoni_spmi_grp, "santoni_spmi");
+ static LCK_MTX_DECLARE(santoni_spmi_lock, &santoni_spmi_grp);
+ 
+ static bool
+-santoni_spmi_rw_locked(uint32_t addr, bool write, uint8_t *value)
++santoni_spmi_rw_locked(uint32_t addr, bool write, uint8_t *value,
++    unsigned count)
+ {
+-	static vm_offset_t core, observers[SPMI_APID_MAX], channels[SPMI_APID_MAX];
++	static vm_offset_t core, cnfg, observers[SPMI_APID_MAX],
++	    channels[SPMI_APID_MAX];
+ 	/* The 32-bit address carries the full PPID in bits 19:8, so USID 1
+ 	 * (PPID 0x1bc for the PM8937 LPG) is not truncated. Up to 4095. */
+ 	static uint16_t apid_for_periph[4096];
+-	static bool lpg_diag, lpg_write_diag;
++	static bool lpg_diag, lpg_write_diag, rtc_write_diag;
+ 	uint16_t ppid = (addr >> 8) & 0xfffU;
+ 	int apid = (int)apid_for_periph[ppid] - 1;
+ 
++	if (count == 0 || count > 4) {
++		return false;
++	}
+ 	if (!core) {
+ 		core = ml_io_map(SPMI_CORE_PHYS, 0x1000);
+ 		if (!core) {
+@@ -3217,17 +3247,44 @@ santoni_spmi_rw_locked(uint32_t addr, bool write, uint8_t *value)
+ 		}
+ 		uint32_t hw_ver = *(volatile uint32_t *)core;
+ 		printf("SANTONI SPMI: hw_ver=%#x\n", hw_ver);
++		cnfg = ml_io_map(SPMI_CNFG_PHYS, 0x2100);
++		if (!cnfg) {
++			printf("SANTONI SPMI: config region map failed\n");
++			return false;
++		}
+ 	}
+ 
+ 	/* v2 (0x20020000 on santoni) uses APID-indexed map at 0x800.
+ 	 * Linux pmic_arb_apid_map_offset_v2() = 0x800 + 4*APID; v7 uses
+-	 * 0x2000 + 4*APID. The 0x2000 PPID table does not exist on v2. */
+-	for (int i = 0; apid < 0 && i < SPMI_APID_MAX; i++) {
+-		uint32_t map = *(volatile uint32_t *)(core + 0x800 + 4 * i);
+-		if (map && ((map >> 8) & 0xfffU) == ppid) {
+-			apid = i;
++	 * 0x2000 + 4*APID. The 0x2000 PPID table does not exist on v2.
++	 * The same PPID can have one channel per execution environment;
++	 * prefer the channel owned by the AP (EE 0). The ownership table is
++	 * in the config region at +0x700 + 4*APID (stock spmi-pmic-arb.c).
++	 * A read may use a fallback channel, but an RTC write must never
++	 * target a channel owned by another EE.
++	 */
++	if (apid < 0) {
++		int fallback = -1;
++		for (int i = 0; i < SPMI_APID_MAX; i++) {
++			uint32_t map = *(volatile uint32_t *)(core + 0x800 + 4 * i);
++			if (!map || ((map >> 8) & 0xfffU) != ppid) {
++				continue;
++			}
++			uint32_t owner = *(volatile uint32_t *)(cnfg +
++			    SPMI_OWNERSHIP_REG(i)) & 0x7U;
++			if (owner == SPMI_EE_AP) {
++				apid = i;
++				break;
++			}
++			if (fallback < 0) {
++				fallback = i;
++			}
++		}
++		if (apid < 0) {
++			apid = fallback;
++		}
++		if (apid >= 0) {
+ 			apid_for_periph[ppid] = (uint16_t)(apid + 1);
+-			break;
+ 		}
+ 	}
+ 
+@@ -3242,6 +3299,19 @@ santoni_spmi_rw_locked(uint32_t addr, bool write, uint8_t *value)
+ 		lpg_diag = true;
+ 		printf("SANTONI SPMI: LPG PPID=%#x apid=%d\n", ppid, apid);
+ 	}
++	if (write && (ppid == 0x60 || ppid == 0x61)) {
++		uint32_t owner = *(volatile uint32_t *)(cnfg +
++		    SPMI_OWNERSHIP_REG(apid)) & 0x7U;
++		if (owner != SPMI_EE_AP) {
++			if (!rtc_write_diag) {
++				rtc_write_diag = true;
++				printf("SANTONI SPMI: RTC/alarm ppid %#x write "
++				    "refused, apid %d owner %u (not EE %u)\n",
++				    ppid, apid, owner, SPMI_EE_AP);
++			}
++			return false;
++		}
++	}
+ 	vm_offset_t port;
+ 	if (write) {
+ 		if (!channels[apid]) {
+@@ -3258,14 +3328,22 @@ santoni_spmi_rw_locked(uint32_t addr, bool write, uint8_t *value)
+ 	}
+ 	if (!port) return false;
+ 	if (write) {
+-		/* Linux orders write data before the command; WDATA0 is +0x10. */
+-		*(volatile uint32_t *)(port + 0x10) = *value;
++		/* Linux orders write data before the command; WDATA0 is +0x10.
++		 * Up to four bytes can be written by one EXT_WRITEL; byte
++		 * count - 1 goes in the command's low three bits. */
++		uint32_t data = 0;
++		for (unsigned i = 0; i < count; i++) {
++			data |= (uint32_t)value[i] << (8 * i);
++		}
++		*(volatile uint32_t *)(port + 0x10) = data;
+ 		__asm__ volatile("dsb sy" ::: "memory");
+ 		*(volatile uint32_t *)(port + 0x00) = SPMI_CMD_EXT_WRITEL |
+-		    ((uint32_t)(addr & 0xffU) << 4);
++		    ((uint32_t)(addr & 0xffU) << 4) |
++		    (uint32_t)((count - 1U) & 0x7U);
+ 	} else {
+ 		*(volatile uint32_t *)(port + 0x00) = SPMI_CMD_EXT_READL |
+-		    ((uint32_t)(addr & 0xffU) << 4);
++		    ((uint32_t)(addr & 0xffU) << 4) |
++		    (uint32_t)((count - 1U) & 0x7U);
+ 	}
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 	for (int i = 0; i < 1000; i++) {
+@@ -3289,8 +3367,10 @@ santoni_spmi_rw_locked(uint32_t addr, bool write, uint8_t *value)
+ 				}
+ 				return true;
+ 			}
+-			*value = (uint8_t)(*(volatile uint32_t *)(port + 0x18) &
+-			    0xffU);
++			uint32_t data = *(volatile uint32_t *)(port + 0x18);
++			for (unsigned i = 0; i < count; i++) {
++				value[i] = (uint8_t)(data >> (8 * i));
++			}
+ 			return true;
+ 		}
+ 		santoni_udelay(1);
+@@ -3305,7 +3385,7 @@ santoni_spmi_rw_locked(uint32_t addr, bool write, uint8_t *value)
+ static bool
+ santoni_spmi_read_locked(uint32_t addr, uint8_t *out)
+ {
+-	return santoni_spmi_rw_locked(addr, false, out);
++	return santoni_spmi_rw_locked(addr, false, out, 1);
+ }
+ 
+ bool
+@@ -3321,11 +3401,80 @@ bool
+ santoni_spmi_write(uint32_t addr, uint8_t value)
+ {
+ 	lck_mtx_lock(&santoni_spmi_lock);
+-	bool ok = santoni_spmi_rw_locked(addr, true, &value);
++	bool ok = santoni_spmi_rw_locked(addr, true, &value, 1);
++	lck_mtx_unlock(&santoni_spmi_lock);
++	return ok;
++}
++
++/* One to four bytes in a single SPMI EXT_WRITEL transaction (PM8xxx RTC
++ * uses a three-byte burst for WDATA[1..3]). */
++bool
++santoni_spmi_write_block(uint32_t addr, const uint8_t *data, unsigned count)
++{
++	uint8_t buf[4];
++
++	if (count == 0 || count > sizeof(buf)) {
++		return false;
++	}
++	for (unsigned i = 0; i < count; i++) {
++		buf[i] = data[i];
++	}
++	lck_mtx_lock(&santoni_spmi_lock);
++	bool ok = santoni_spmi_rw_locked(addr, true, buf, count);
+ 	lck_mtx_unlock(&santoni_spmi_lock);
+ 	return ok;
+ }
+ 
++/*
++ * Late-boot, read-only view of every SPMI channel that maps PPID 0x60 (the
++ * PM8937 RTC) or PPID 0x61 (its alarm block) and each owner EE. Returns the
++ * number of AP-owned PPID 0x60 channels. Called after the persistent logger
++ * is active; it performs no writes.
++ */
++int
++santoni_spmi_diag_rtc(void)
++{
++	static vm_offset_t core, cnfg;
++	static const uint16_t ppids[] = { 0x60, 0x61 };
++	static const char *const names[] = { "RTC", "alarm" };
++	int channels[2] = { 0, 0 }, ap_owned[2] = { 0, 0 };
++
++	if (!core) {
++		core = ml_io_map(SPMI_CORE_PHYS, 0x1000);
++		if (!core) {
++			printf("SANTONI SPMI: RTC diag core map failed\n");
++			return 0;
++		}
++		cnfg = ml_io_map(SPMI_CNFG_PHYS, 0x2100);
++		if (!cnfg) {
++			printf("SANTONI SPMI: RTC diag config map failed\n");
++			return 0;
++		}
++	}
++	for (unsigned p = 0; p < sizeof(ppids) / sizeof(ppids[0]); p++) {
++		for (int i = 0; i < SPMI_APID_MAX; i++) {
++			uint32_t map = *(volatile uint32_t *)(core + 0x800 +
++			    4 * i);
++			if (!map || ((map >> 8) & 0xfffU) != ppids[p]) {
++				continue;
++			}
++			uint32_t owner = *(volatile uint32_t *)(cnfg +
++			    SPMI_OWNERSHIP_REG(i)) & 0x7U;
++			printf("SANTONI SPMI: %s ppid %#x apid %d map %#x "
++			    "owner %u%s\n", names[p], ppids[p], i, map, owner,
++			    owner == SPMI_EE_AP ? " (AP)" : "");
++			channels[p]++;
++			if (owner == SPMI_EE_AP) {
++				ap_owned[p]++;
++			}
++		}
++	}
++	printf("SANTONI SPMI: RTC ppid 0x60 channels=%d AP-owned=%d; "
++	    "alarm ppid 0x61 channels=%d AP-owned=%d\n",
++	    channels[0], ap_owned[0], channels[1], ap_owned[1]);
++	return ap_owned[0];
++}
++
+ /* One-line bring-up status for the boot console: rpm votes, PMIC read-back. */
+ static struct {
+ 	int l10, l5;                  /* 0 not voted, 1 ok, -1 failed */
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index 99de01f..9298371 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -60,6 +60,9 @@
+ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ extern "C" bool santoni_spmi_read(uint32_t addr, uint8_t *out);
+ extern "C" bool santoni_spmi_write(uint32_t addr, uint8_t value);
++extern "C" bool santoni_spmi_write_block(uint32_t addr, const uint8_t *data,
++    unsigned count);
++extern "C" int santoni_spmi_diag_rtc(void);
+ #endif
+ #endif
+ 
+@@ -449,13 +452,16 @@ santoni_pe_psci_halt_restart(unsigned int type)
+ }
+ 
+ /*
+- * PM8937 RTC (pm8941-rtc regmap): control 0x6046, write 0x6040, read
+- * 0x6048, alarm control 0x6146. The counter is Unix seconds. The stock
+- * pm8xxx set_time sequence pauses the alarm, writes the low byte as zero,
+- * the upper three bytes, then the low byte, and restores the alarm. It
+- * does not stop/restart the RTC enable bit; doing that during early boot
+- * reset the phone on this board. Seeding is deferred to the battery timer
+- * so userland and the persistent logger are running before any write.
++ * PM8937 RTC: control 0x6046, write 0x6040, read 0x6048, alarm control
++ * 0x6146. The counter is Unix seconds. The stock riva driver
++ * (drivers/rtc/qpnp-rtc.c) disables the RTC enable bit (control bit 7)
++ * before touching WDATA, clears WDATA[0], writes WDATA[1..3] as one
++ * three-byte burst, writes WDATA[0], then re-enables the RTC and restores
++ * the alarm-enable bit. The 0254 late seed wrote the data registers while
++ * the RTC was still enabled and the phone reset. Seeding stays late (after
++ * the persistent logger has actually flushed) and now follows the stock
++ * disable/write/enable sequence with per-step logs so p24 captures the
++ * last step if a write still resets the board.
+  * CI retry2 2026-12-26 14:36 UTC after runner cancellation.
+  */
+ #define SANTONI_RTC_CTRL             0x6046U
+@@ -496,57 +502,176 @@ santoni_rtc_read_raw(uint32_t *seconds)
+ }
+ 
+ static bool
+-santoni_rtc_write_raw(uint32_t seconds)
++santoni_rtc_write_raw(uint32_t seconds, bool verbose)
+ {
+-	uint8_t alarm = 0;
+-	bool alarm_was_enabled = false;
++	uint8_t value[4], alarm = 0, ctrl = 0;
++	bool alarm_was_enabled = false, rtc_was_enabled = false;
++	uint32_t back = 0;
++
++	value[0] = (uint8_t)(seconds & 0xffU);
++	value[1] = (uint8_t)((seconds >> 8) & 0xffU);
++	value[2] = (uint8_t)((seconds >> 16) & 0xffU);
++	value[3] = (uint8_t)((seconds >> 24) & 0xffU);
+ 
+-	if (santoni_spmi_read(SANTONI_RTC_ALARM_CTRL, &alarm) &&
+-	    (alarm & SANTONI_RTC_ALARM_ENABLE)) {
++	/*
++	 * Stock qpnp-rtc order: disable the alarm, disable the RTC, write
++	 * WDATA0=0, WDATA1..3 as one three-byte burst, WDATA0, re-enable the
++	 * RTC, restore the alarm. In verbose mode each write is announced
++	 * 2 s before it happens so the 1 Hz persistent logger commits the
++	 * step before the write that might reset the board.
++	 */
++	if (!santoni_spmi_read(SANTONI_RTC_ALARM_CTRL, &alarm)) {
++		if (verbose) {
++			kprintf("SWEET RTC: step1 alarm read failed\n");
++		}
++		return false;
++	}
++	if (verbose) {
++		kprintf("SWEET RTC: step1 alarm ctrl=%#x\n", alarm);
++		IODelay(1000000);
++	}
++	if (alarm & SANTONI_RTC_ALARM_ENABLE) {
+ 		alarm_was_enabled = true;
++		if (verbose) {
++			kprintf("SWEET RTC: step1 disabling alarm\n");
++			IODelay(2000000);
++		}
+ 		if (!santoni_spmi_write(SANTONI_RTC_ALARM_CTRL,
+ 		    (uint8_t)(alarm & ~SANTONI_RTC_ALARM_ENABLE))) {
++			if (verbose) {
++				kprintf("SWEET RTC: step1 alarm disable failed\n");
++			}
+ 			return false;
+ 		}
++		if (verbose) {
++			kprintf("SWEET RTC: step1 alarm disabled\n");
++			IODelay(1000000);
++		}
++	}
++
++	if (!santoni_spmi_read(SANTONI_RTC_CTRL, &ctrl)) {
++		if (verbose) {
++			kprintf("SWEET RTC: step2 ctrl read failed\n");
++		}
++		goto restore_alarm;
++	}
++	rtc_was_enabled = (ctrl & SANTONI_RTC_ENABLE) != 0;
++	if (verbose) {
++		kprintf("SWEET RTC: step2 ctrl=%#x (enabled=%d)\n", ctrl,
++		    rtc_was_enabled ? 1 : 0);
++		IODelay(1000000);
++	}
++	if (rtc_was_enabled) {
++		if (verbose) {
++			kprintf("SWEET RTC: step2 disabling RTC\n");
++			IODelay(2000000);
++		}
++		if (!santoni_spmi_write(SANTONI_RTC_CTRL,
++		    (uint8_t)(ctrl & ~SANTONI_RTC_ENABLE))) {
++			if (verbose) {
++				kprintf("SWEET RTC: step2 RTC disable failed\n");
++			}
++			goto restore_alarm;
++		}
++		if (verbose) {
++			kprintf("SWEET RTC: step2 RTC disabled\n");
++			IODelay(1000000);
++		}
++	}
++
++	if (verbose) {
++		kprintf("SWEET RTC: step3 WDATA0=0\n");
++		IODelay(2000000);
+ 	}
+-	kprintf("SWEET RTC: writing seconds %u (alarm %#x)\n", seconds,
+-	    alarm);
+-	IODelay(2000000); /* let the persistent logger flush this line */
+ 	if (!santoni_spmi_write(SANTONI_RTC_WRITE, 0)) {
+-		if (alarm_was_enabled) {
+-			(void)santoni_spmi_write(SANTONI_RTC_ALARM_CTRL, alarm);
++		if (verbose) {
++			kprintf("SWEET RTC: step3 WDATA0 clear failed\n");
+ 		}
+-		return false;
++		goto restore_rtc;
+ 	}
+-	for (unsigned i = 1; i < 4; ++i) {
+-		if (!santoni_spmi_write(SANTONI_RTC_WRITE + i,
+-		    (uint8_t)(seconds >> (8 * i)))) {
+-			if (alarm_was_enabled) {
+-				(void)santoni_spmi_write(SANTONI_RTC_ALARM_CTRL,
+-				    alarm);
+-			}
+-			return false;
++
++	if (verbose) {
++		kprintf("SWEET RTC: step4 WDATA1..3=%02x %02x %02x\n",
++		    value[1], value[2], value[3]);
++		IODelay(2000000);
++	}
++	if (!santoni_spmi_write_block(SANTONI_RTC_WRITE + 1, &value[1], 3)) {
++		if (verbose) {
++			kprintf("SWEET RTC: step4 WDATA1..3 write failed\n");
++		}
++		goto restore_rtc;
++	}
++
++	if (verbose) {
++		kprintf("SWEET RTC: step5 WDATA0=%02x\n", value[0]);
++		IODelay(2000000);
++	}
++	if (!santoni_spmi_write(SANTONI_RTC_WRITE, value[0])) {
++		if (verbose) {
++			kprintf("SWEET RTC: step5 WDATA0 write failed\n");
+ 		}
++		goto restore_rtc;
++	}
++
++	if (verbose) {
++		kprintf("SWEET RTC: step6 enabling RTC ctrl=%#x\n",
++		    (uint8_t)(ctrl | SANTONI_RTC_ENABLE));
++		IODelay(2000000);
+ 	}
+-	if (!santoni_spmi_write(SANTONI_RTC_WRITE,
+-	    (uint8_t)(seconds & 0xff))) {
+-		if (alarm_was_enabled) {
+-			(void)santoni_spmi_write(SANTONI_RTC_ALARM_CTRL, alarm);
++	if (!santoni_spmi_write(SANTONI_RTC_CTRL,
++	    (uint8_t)(ctrl | SANTONI_RTC_ENABLE))) {
++		if (verbose) {
++			kprintf("SWEET RTC: step6 RTC enable failed\n");
+ 		}
+-		return false;
++		goto restore_alarm;
+ 	}
+-	kprintf("SWEET RTC: seconds registers written, alarm=%#x\n", alarm);
++	if (verbose) {
++		kprintf("SWEET RTC: step6 RTC enabled\n");
++		IODelay(1000000);
++	}
++
+ 	if (alarm_was_enabled) {
++		if (verbose) {
++			kprintf("SWEET RTC: step7 restoring alarm\n");
++			IODelay(2000000);
++		}
+ 		if (!santoni_spmi_write(SANTONI_RTC_ALARM_CTRL, alarm)) {
++			if (verbose) {
++				kprintf("SWEET RTC: step7 alarm restore failed\n");
++			}
+ 			return false;
+ 		}
++		if (verbose) {
++			kprintf("SWEET RTC: step7 alarm restored\n");
++			IODelay(1000000);
++		}
+ 	}
+-	uint32_t back = 0;
+-	if (santoni_rtc_read_raw(&back)) {
++
++	if (santoni_rtc_read_raw(&back) && verbose) {
+ 		kprintf("SWEET RTC: readback %u\n", back);
+ 	}
+-	IODelay(1000000);
++	if (verbose) {
++		kprintf("SWEET RTC: write %u done\n", seconds);
++		IODelay(1000000);
++	}
+ 	return true;
++
++restore_rtc:
++	if (rtc_was_enabled) {
++		if (verbose) {
++			kprintf("SWEET RTC: restoring RTC after failure\n");
++		}
++		(void)santoni_spmi_write(SANTONI_RTC_CTRL,
++		    (uint8_t)(ctrl | SANTONI_RTC_ENABLE));
++	}
++restore_alarm:
++	if (alarm_was_enabled) {
++		if (verbose) {
++			kprintf("SWEET RTC: restoring alarm after failure\n");
++		}
++		(void)santoni_spmi_write(SANTONI_RTC_ALARM_CTRL, alarm);
++	}
++	return false;
+ }
+ 
+ bool
+@@ -554,6 +679,7 @@ santoni_rtc_seed_late(uint32_t *seconds)
+ {
+ 	uint32_t seed = 0, current = 0;
+ 	uint8_t ctrl = 0;
++	int ap_channels;
+ 
+ 	if (!PE_parse_boot_argn("sweetrtc", &seed, sizeof(seed)) ||
+ 	    seed < SANTONI_RTC_MIN_EPOCH) {
+@@ -564,22 +690,30 @@ santoni_rtc_seed_late(uint32_t *seconds)
+ 		return false;
+ 	}
+ 	kprintf("SWEET RTC: late seed for raw %u\n", current);
+-	if (santoni_spmi_read(SANTONI_RTC_CTRL, &ctrl) &&
+-	    !(ctrl & SANTONI_RTC_ENABLE)) {
+-		kprintf("SWEET RTC: enabling RTC ctrl=%#x\n", ctrl);
++	IODelay(2000000); /* let the persistent logger flush this line */
++	ap_channels = santoni_spmi_diag_rtc();
++	IODelay(3000000); /* commit the channel/owner lines */
++	if (ap_channels <= 0) {
++		kprintf("SWEET RTC: PPID 0x60 has no AP-owned channel; "
++		    "skipping the RTC write\n");
+ 		IODelay(2000000);
+-		if (!santoni_spmi_write(SANTONI_RTC_CTRL,
+-		    (uint8_t)(ctrl | SANTONI_RTC_ENABLE))) {
+-			kprintf("SWEET RTC: RTC enable failed\n");
+-			return false;
+-		}
++		return false;
++	}
++	if (!santoni_spmi_read(SANTONI_RTC_CTRL, &ctrl)) {
++		kprintf("SWEET RTC: ctrl read failed; not seeding\n");
++		IODelay(2000000);
++		return false;
+ 	}
+-	if (!santoni_rtc_write_raw(seed)) {
++	kprintf("SWEET RTC: RTC ctrl=%#x before seed\n", ctrl);
++	IODelay(2000000);
++	if (!santoni_rtc_write_raw(seed, true)) {
+ 		kprintf("SWEET RTC: late seed write %u failed\n", seed);
++		IODelay(2000000);
+ 		return false;
+ 	}
+ 	kprintf("SWEET RTC: seeded PM8937 RTC to %u from sweetrtc boot arg\n",
+ 	    seed);
++	IODelay(2000000);
+ 	*seconds = seed;
+ 	return true;
+ }
+@@ -791,7 +925,7 @@ IOPlatformExpert::setUTCTimeOfDay(clock_sec_t secs, __unused clock_nsec_t nsecs)
+ #if defined(ARM64_BOARD_CONFIG_SANTONI)
+ 	if (secs >= (clock_sec_t)SANTONI_RTC_MIN_EPOCH &&
+ 	    secs <= (clock_sec_t)0xffffffffLL) {
+-		if (santoni_rtc_write_raw((uint32_t)secs)) {
++		if (santoni_rtc_write_raw((uint32_t)secs, false)) {
+ 			return;
+ 		}
+ 		kprintf("SWEET RTC: set to %lld failed\n", (long long)secs);
+diff --git a/iokit/Kernel/arm/SweetBattery.cpp b/iokit/Kernel/arm/SweetBattery.cpp
+index 214f167..dfc2948 100644
+--- a/iokit/Kernel/arm/SweetBattery.cpp
++++ b/iokit/Kernel/arm/SweetBattery.cpp
+@@ -24,6 +24,9 @@ extern "C" int sweet_i2c1_write(uint8_t addr, uint8_t reg, const uint8_t *buf, u
+ #if defined(ARM64_BOARD_CONFIG_SANTONI)
+ /* iokit/Kernel/IOPlatformExpert.cpp: deferred PM8937 RTC seed from boot arg. */
+ extern bool santoni_rtc_seed_late(uint32_t *seconds);
++/* bsd/dev/santoni_sdhci.c: persistent console log state. */
++extern bool santoni_log_enabled(void);
++extern bool santoni_log_ready(void);
+ #endif
+ 
+ class SweetBattery : public IOPMPowerSource {
+@@ -42,6 +45,7 @@ private:
+ 	/* riva BQ27426/BQ25601: hold the last valid sample across I2C errors. */
+ 	bool fRivaHaveSample, fRivaStale, fRivaChargerValid, fRivaInitDone;
+ 	bool fRivaRtcSeedTried;
++	unsigned fRivaRtcSeedTicks;
+ 	uint8_t fRivaChargerStatus;
+ 	unsigned fRivaChargerBad, fRivaInitAttempts, fRivaFailures;
+ 	unsigned fRivaPercent, fRivaMv;
+@@ -100,6 +104,7 @@ SweetBattery::init(OSDictionary *dictionary)
+ 	fDesignCapacity = 5020;
+ 	fRivaHaveSample = fRivaStale = false;
+ 	fRivaChargerValid = fRivaInitDone = fRivaRtcSeedTried = false;
++	fRivaRtcSeedTicks = 0;
+ 	fRivaChargerStatus = 0;
+ 	fRivaChargerBad = fRivaInitAttempts = fRivaFailures = 0;
+ 	fRivaPercent = fRivaMv = 0;
+@@ -567,9 +572,23 @@ SweetBattery::timerFired(OSObject *owner, IOTimerEventSource *sender)
+ 		self->poll();
+ #if defined(ARM64_BOARD_CONFIG_SANTONI)
+ 		if (self->fReal && !self->fRivaRtcSeedTried) {
+-			uint32_t rtc = 0;
+-			self->fRivaRtcSeedTried = true;
+-			(void)santoni_rtc_seed_late(&rtc);
++			self->fRivaRtcSeedTicks++;
++			/*
++			 * Do not touch the RTC until the persistent logger has
++			 * committed at least one header. Boot can spend tens of
++			 * seconds in storage init, so the old first 10 s tick
++			 * raced the flusher and lost the failing step. If logging
++			 * is off, wait 30 s; give up waiting for a broken logger
++			 * after 10 minutes.
++			 */
++			if (santoni_log_ready() ||
++			    (!santoni_log_enabled() &&
++			    self->fRivaRtcSeedTicks >= 3) ||
++			    self->fRivaRtcSeedTicks >= 60) {
++				uint32_t rtc = 0;
++				self->fRivaRtcSeedTried = true;
++				(void)santoni_rtc_seed_late(&rtc);
++			}
+ 		}
+ #endif
+ 		sender->setTimeoutMS(10000);
