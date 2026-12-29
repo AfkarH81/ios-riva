@@ -584,7 +584,7 @@ index 99de01f..9298371 100644
  		}
  		kprintf("SWEET RTC: set to %lld failed\n", (long long)secs);
 diff --git a/iokit/Kernel/arm/SweetBattery.cpp b/iokit/Kernel/arm/SweetBattery.cpp
-index 214f167..dfc2948 100644
+index 214f167..4079eaa 100644
 --- a/iokit/Kernel/arm/SweetBattery.cpp
 +++ b/iokit/Kernel/arm/SweetBattery.cpp
 @@ -24,6 +24,9 @@ extern "C" int sweet_i2c1_write(uint8_t addr, uint8_t reg, const uint8_t *buf, u
@@ -592,8 +592,8 @@ index 214f167..dfc2948 100644
  /* iokit/Kernel/IOPlatformExpert.cpp: deferred PM8937 RTC seed from boot arg. */
  extern bool santoni_rtc_seed_late(uint32_t *seconds);
 +/* bsd/dev/santoni_sdhci.c: persistent console log state. */
-+extern bool santoni_log_enabled(void);
-+extern bool santoni_log_ready(void);
++extern "C" bool santoni_log_enabled(void);
++extern "C" bool santoni_log_ready(void);
  #endif
  
  class SweetBattery : public IOPMPowerSource {
