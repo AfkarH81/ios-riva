@@ -15,7 +15,7 @@ index 79efc45..0af6eef 100644
  }
  
 +/* Tell the RPM that space was freed in the RPM->AP FIFO (stock SMD sets
-+ * fTAIL in the reader's send half). */
++ * Stock rpm-smd.c parses an ACK as struct msm_rpm_ack_msg (CI retry 2026-12-29 08:44 UTC):
 +static void
 +santoni_smd_rx_space(void)
 +{
