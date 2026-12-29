@@ -284,7 +284,7 @@ index b3bfbc9..79efc45 100644
  static struct {
  	int l10, l5;                  /* 0 not voted, 1 ok, -1 failed */
 diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
-index 99de01f..9298371 100644
+index e5758c4..2c02df7 100644
 --- a/iokit/Kernel/IOPlatformExpert.cpp
 +++ b/iokit/Kernel/IOPlatformExpert.cpp
 @@ -60,6 +60,9 @@
@@ -318,7 +318,7 @@ index 99de01f..9298371 100644
 + * the persistent logger has actually flushed) and now follows the stock
 + * disable/write/enable sequence with per-step logs so p24 captures the
 + * last step if a write still resets the board.
-  * CI retry2 2026-12-26 14:36 UTC after runner cancellation.
+  * CI retry 2026-12-29 04:06 UTC after runner cancellation (0255+0256).
   */
  #define SANTONI_RTC_CTRL             0x6046U
 @@ -496,57 +502,176 @@ santoni_rtc_read_raw(uint32_t *seconds)
