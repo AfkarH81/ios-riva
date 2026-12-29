@@ -96,8 +96,15 @@ jobs:
 
       - name: Fetch the pinned Mesa host-test dependency
         run: |
-          git init -q out/mesa-a505-25.0.7-reference
-          git -C out/mesa-a505-25.0.7-reference fetch -q --depth 1 https://github.com/chaotic-cx/mesa-mirror.git 742a20f48c59e8649533c84c4d49dd95b403f5da
+          for attempt in 1 2 3 4 5; do
+            rm -rf out/mesa-a505-25.0.7-reference
+            git init -q out/mesa-a505-25.0.7-reference
+            if git -C out/mesa-a505-25.0.7-reference fetch -q --depth 1 https://github.com/chaotic-cx/mesa-mirror.git 742a20f48c59e8649533c84c4d49dd95b403f5da; then
+              break
+            fi
+            echo "Mesa fetch attempt $attempt failed; retrying in 15 s" >&2
+            sleep 15
+          done
           git -C out/mesa-a505-25.0.7-reference checkout -q FETCH_HEAD
 
       - name: Host tests and patch validation
@@ -105,14 +112,21 @@ jobs:
           # Actual patched input/display driver tests, storage/log host tests,
           # and unified-diff validation (corrupt hunks previously lost fixes).
           python3 -m venv out/host-test-venv
-          out/host-test-venv/bin/python -m pip install PyYAML==6.0.2
+          out/host-test-venv/bin/python -m pip install --retries 5 PyYAML==6.0.2
           export PATH="$GITHUB_WORKSPACE/out/host-test-venv/bin:$PATH"
           bash tests/run_tests.sh
 
       - name: Fetch build script
         run: |
-          git init -q dxb
-          git -C dxb fetch -q --depth 1 "$DXB_REPO" "$DXB_SHA"
+          for attempt in 1 2 3 4 5; do
+            rm -rf dxb
+            git init -q dxb
+            if git -C dxb fetch -q --depth 1 "$DXB_REPO" "$DXB_SHA"; then
+              break
+            fi
+            echo "dxb fetch attempt $attempt failed; retrying in 15 s" >&2
+            sleep 15
+          done
           git -C dxb checkout -q FETCH_HEAD
           # 12.5-14.3 use the top-level patches dir; ours go next to blacktop's
           cp xnu/patches/*.patch xnu/patches/*.sh dxb/patches/
