@@ -61,6 +61,7 @@ static int driver_printf(const char *, ...) __attribute__((format(printf, 1, 2))
 
 static _Alignas(8) uint8_t gpio[0x60000], smem[0x100000], msgram[0x10000];
 static _Alignas(8) uint8_t ipc[0x1000], gic[0x1000], core[0x1000];
+static _Alignas(8) uint8_t cnfg[0x2100];
 static _Alignas(8) uint8_t observer[0x800000];
 static bool scl_stuck, sda_stuck;
 static unsigned elapsed_us, intervals, stop_after;
@@ -286,6 +287,7 @@ static vm_offset_t ml_io_map(uint64_t pa, size_t size)
     if (pa == APCS1_PHYS && size <= sizeof(ipc)) return (vm_offset_t)ipc;
     if (pa == 0x0b000000UL && size <= sizeof(gic)) return (vm_offset_t)gic;
     if (pa == SPMI_CORE_PHYS && size <= sizeof(core)) return (vm_offset_t)core;
+    if (pa == SPMI_CNFG_PHYS && size <= sizeof(cnfg)) return (vm_offset_t)cnfg;
     if (pa >= SPMI_OBS_PHYS && pa - SPMI_OBS_PHYS <= sizeof(observer) &&
         size <= sizeof(observer) - (pa - SPMI_OBS_PHYS)) {
         observer_maps++;
@@ -378,14 +380,16 @@ static void fifo_model(bool word, uint32_t size)
 
 static void reply(uint32_t id)
 {
-    uint32_t words[] = { RPM_MSG_REQ, 12, RPM_MSG_MSG_ID, 4, id };
+    /* struct msm_rpm_ack_msg: req, req_len=12, rsc_id, msg_len, id_ack */
+    uint32_t words[] = { RPM_MSG_REQ, 12, 0, 0, id };
     memcpy(santoni_smd.resp, words, sizeof(words));
     santoni_smd.resp_len = sizeof(words);
 }
 
 static void queue_reply(uint32_t id)
 {
-    uint32_t words[] = {20, 0, 0, 0, 0, 0x00716572, 12, 0x2367736d, 4, id};
+    /* 20-byte SMD packet header followed by the stock 20-byte RPM ACK. */
+    uint32_t words[] = {20, 0, 0, 0, 0, RPM_MSG_REQ, 12, 0, 0, id};
     uint32_t head = get32((void *)(santoni_smd.rxinfo + INFO_HEAD));
     const uint8_t *p = (const uint8_t *)words;
     for (unsigned i = 0; i < sizeof(words); i++)
@@ -786,6 +790,45 @@ static void rpm_unrelated_then_ack(void)
     CHECK(rpm_votes[5] == 1);
 }
 
+static void rpm_partial_rx_does_not_wedge(void)
+{
+    fifo_model(false, 512); auto_rpm = true;
+    /* The RPM's post-open packet has only its 20-byte header and 4 bytes of
+       payload. The old pre-send "if (rx_remaining) return false" wedge made
+       every later vote fail before its pre dump; the fixed code discards the
+       stale partial packet after a bounded wait and still sends. */
+    uint32_t partial[6] = {20, 0, 0, 0, 0, 0};
+    uint32_t head = get32((void *)(santoni_smd.rxinfo + INFO_HEAD));
+    const uint8_t *p = (const uint8_t *)partial;
+    for (unsigned i = 0; i < sizeof(partial); i++)
+        ((uint8_t *)santoni_smd.rxfifo)[(head + i) &
+            (santoni_smd.fifo_size - 1)] = p[i];
+    smd_write32(santoni_smd.rxinfo, INFO_HEAD,
+        (head + sizeof(partial)) & (santoni_smd.fifo_size - 1));
+    CHECK(santoni_rpm_ldo(10, 2850000));
+    CHECK(rpm_votes[10] == 1);
+    CHECK(strstr(driver_log, "discarding queued partial rx packet"));
+}
+
+static void rpm_soft_reopen_preserves_fifo(void)
+{
+    fifo_model(false, 512); auto_rpm = true;
+    /* The old malformed-length path cleared only the local open flag while
+       the RPM stayed OPENED; a full reopen reset head to 0 with tail at 72
+       and the next send failed "tx fifo full (head 0 tail 72)". With both
+       sides still OPENED the channel must resume without resetting pointers. */
+    smd_write32(santoni_smd.txinfo, INFO_HEAD, 72);
+    smd_write32(santoni_smd.txinfo, INFO_TAIL, 72);
+    santoni_smd.open = false;
+    CHECK(santoni_smd_open_channel());
+    CHECK(smd_read32(santoni_smd.txinfo, INFO_HEAD) == 72);
+    CHECK(santoni_smd.open);
+    CHECK(santoni_rpm_ldo(10, 2850000));
+    CHECK(rpm_votes[10] == 1);
+    CHECK(smd_read32(santoni_smd.txinfo, INFO_HEAD) == 144);
+    CHECK(strstr(driver_log, "channel already open, resuming"));
+}
+
 static void touch_both_rail_retry(void)
 {
     fifo_model(false, 512); auto_rpm = true; rpm_enabled = 1;
@@ -808,6 +851,17 @@ static void i2c_stuck_clock(void)
     CHECK(!(get32(gpio + PIN_SDA * 0x1000u) & TLMM_OE));
 }
 
+static void reply_error(uint32_t id, const char *text)
+{
+    uint32_t len = (uint32_t)strlen(text);
+    uint32_t words[] = { RPM_MSG_REQ, 20u + len, 0, 0, id };
+    memcpy(santoni_smd.resp, words, sizeof(words));
+    put32(santoni_smd.resp + 20, RPM_MSG_ERR);
+    put32(santoni_smd.resp + 24, len);
+    memcpy(santoni_smd.resp + 28, text, len);
+    santoni_smd.resp_len = 28u + len;
+}
+
 static void rpm_valid_reply(void)
 {
     reply(7);
@@ -815,42 +869,42 @@ static void rpm_valid_reply(void)
     CHECK(!santoni_rpm_parse_reply(10, 8));
 }
 
-static void rpm_wrong_service(void)
+static void rpm_short_reply(void)
 {
-    reply(7); put32(santoni_smd.resp, 0x12345678);
+    reply(7); santoni_smd.resp_len = 19;
     CHECK(!santoni_rpm_parse_reply(10, 7));
 }
 
-static void rpm_truncated_header(void)
+static void rpm_error_ack(void)
 {
-    reply(7); put32(santoni_smd.resp + 4, 16);
+    reply_error(7, "resource does not exist");
     CHECK(!santoni_rpm_parse_reply(10, 7));
 }
 
-static void rpm_malformed_tail(void)
+static void rpm_error_truncated(void)
 {
-    reply(7); put32(santoni_smd.resp + 4, 20);
+    reply(7);
     put32(santoni_smd.resp + 20, RPM_MSG_ERR);
-    put32(santoni_smd.resp + 24, 1);
+    put32(santoni_smd.resp + 24, 100);
     santoni_smd.resp_len = 28;
     CHECK(!santoni_rpm_parse_reply(10, 7));
 }
 
-static void rpm_oversized_id(void)
+static void rpm_extra_tail(void)
 {
-    reply(7); put32(santoni_smd.resp + 4, 16);
-    put32(santoni_smd.resp + 12, 8); put32(santoni_smd.resp + 20, 0);
-    santoni_smd.resp_len = 24;
+    reply(7);
+    put32(santoni_smd.resp + 20, 0);
+    put32(santoni_smd.resp + 24, 0);
+    santoni_smd.resp_len = 28;
     CHECK(!santoni_rpm_parse_reply(10, 7));
 }
 
 static void rpm_long_error(void)
 {
-    reply(7);
-    put32(santoni_smd.resp + 20, RPM_MSG_ERR);
-    put32(santoni_smd.resp + 24, 64);
-    memset(santoni_smd.resp + 28, 'x', 64);
-    put32(santoni_smd.resp + 4, 84); santoni_smd.resp_len = 92;
+    char text[65];
+    memset(text, 'x', 64);
+    text[64] = 0;
+    reply_error(7, text);
     CHECK(!santoni_rpm_parse_reply(10, 7));
 }
 
@@ -952,13 +1006,42 @@ static void smd_word_send_alignment(void)
     CHECK(get32((void *)santoni_smd.txfifo) == 4);
 }
 
-static void rpm_duplicate_id(void)
+static void smd_rx_tail_flag_in_txinfo(void)
 {
-    reply(7); put32(santoni_smd.resp + 4, 24);
-    put32(santoni_smd.resp + 20, RPM_MSG_MSG_ID);
-    put32(santoni_smd.resp + 24, 4); put32(santoni_smd.resp + 28, 7);
-    santoni_smd.resp_len = 32;
-    CHECK(!santoni_rpm_parse_reply(10, 7));
+    fifo_model(false, 512);
+    uint32_t words[] = {4, 0, 0, 0, 0, 0xdeadbeef};
+    uint32_t head = get32((void *)(santoni_smd.rxinfo + INFO_HEAD));
+    const uint8_t *p = (const uint8_t *)words;
+    for (unsigned i = 0; i < sizeof(words); i++)
+        ((uint8_t *)santoni_smd.rxfifo)[(head + i) &
+            (santoni_smd.fifo_size - 1)] = p[i];
+    smd_write32(santoni_smd.rxinfo, INFO_HEAD,
+        (head + sizeof(words)) & (santoni_smd.fifo_size - 1));
+    CHECK(santoni_smd_rx_drain());
+    CHECK(santoni_smd.resp_len == 4);
+    CHECK(smd_read_flag(santoni_smd.txinfo, FLAG_FTAIL) == 1);
+    CHECK(smd_read_flag(santoni_smd.rxinfo, FLAG_FTAIL) == 0);
+}
+
+static void smd_bad_word_len_recovers(void)
+{
+    fifo_model(true, 512);
+    uint32_t header[5] = {5, 0, 0, 0, 0}; /* unaligned word-mode length */
+    uint32_t head = get32((void *)(santoni_smd.rxinfo + INFO_HEAD));
+    const uint8_t *p = (const uint8_t *)header;
+    for (unsigned i = 0; i < sizeof(header); i++)
+        ((uint8_t *)santoni_smd.rxfifo)[(head + i) &
+            (santoni_smd.fifo_size - 1)] = p[i];
+    smd_write32(santoni_smd.rxinfo, INFO_HEAD,
+        (head + sizeof(header)) & (santoni_smd.fifo_size - 1));
+    CHECK(!santoni_smd_rx_drain());
+    CHECK(santoni_smd.open);
+    CHECK(smd_read32(santoni_smd.rxinfo, INFO_TAIL) == 20);
+    CHECK(santoni_smd.rx_remaining == 0);
+    CHECK(smd_read_flag(santoni_smd.txinfo, FLAG_FTAIL) == 1);
+    auto_rpm = true;
+    CHECK(santoni_rpm_ldo(5, 1800000));
+    CHECK(rpm_votes[5] == 1);
 }
 
 static void smem_global_precedence(void)
@@ -1294,12 +1377,13 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"rpm_stale_snapshot", rpm_stale_snapshot},
     {"rpm_unrelated_then_ack", rpm_unrelated_then_ack},
     {"rpm_valid_reply", rpm_valid_reply},
-    {"rpm_wrong_service", rpm_wrong_service},
-    {"rpm_truncated_header", rpm_truncated_header},
-    {"rpm_malformed_tail", rpm_malformed_tail},
-    {"rpm_oversized_id", rpm_oversized_id},
+    {"rpm_short_reply", rpm_short_reply},
+    {"rpm_error_ack", rpm_error_ack},
+    {"rpm_error_truncated", rpm_error_truncated},
+    {"rpm_extra_tail", rpm_extra_tail},
     {"rpm_long_error", rpm_long_error},
-    {"rpm_duplicate_id", rpm_duplicate_id},
+    {"rpm_partial_rx_does_not_wedge", rpm_partial_rx_does_not_wedge},
+    {"rpm_soft_reopen_preserves_fifo", rpm_soft_reopen_preserves_fifo},
     {"smem_partition_stride", smem_partition_stride},
     {"smem_uncached_bound", smem_uncached_bound},
     {"smem_cached_item", smem_cached_item},
@@ -1312,6 +1396,8 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"smd_odd_fifo", smd_odd_fifo},
     {"smd_partial_packet", smd_partial_packet},
     {"smd_word_send_alignment", smd_word_send_alignment},
+    {"smd_rx_tail_flag_in_txinfo", smd_rx_tail_flag_in_txinfo},
+    {"smd_bad_word_len_recovers", smd_bad_word_len_recovers},
     {"smd_short_header", smd_short_header},
     {"smd_payload_split", smd_payload_split},
     {"smd_max_reply", smd_max_reply},

@@ -1,0 +1,283 @@
+diff --git a/bsd/dev/santoni_sdhci.c b/bsd/dev/santoni_sdhci.c
+index 79efc45..0af6eef 100644
+--- a/bsd/dev/santoni_sdhci.c
++++ b/bsd/dev/santoni_sdhci.c
+@@ -3582,6 +3582,7 @@ santoni_pmic_report(void)
+ #define RPM_RSC_LDOA            0x616f646cu     /* "ldoa" */
+ #define RPM_KEY_SWEN            0x6e657773u     /* "swen" */
+ #define RPM_KEY_UV              0x00007675u     /* "uv\0\0" */
++#define RPM_ACK_LEN             20u             /* struct msm_rpm_ack_msg */
+ 
+ /*
+  * GLINK-RPM native transport (ported from ios-sailfish bsd/dev/sweet_rpm.c,
+@@ -3972,6 +3973,42 @@ santoni_smd_fifo_read(uint32_t off, void *dst, uint32_t n)
+ 	}
+ }
+ 
++/* Tell the RPM that space was freed in the RPM->AP FIFO (stock SMD sets
++ * fTAIL in the reader's send half). */
++static void
++santoni_smd_rx_space(void)
++{
++	/* The stock reader sets fTAIL in its *send* half (ch->send) to tell
++	 * the RPM that space was freed in the RPM->AP FIFO. fTAIL in rxinfo
++	 * is the RPM's ack that it consumed AP->RPM data; the reader clears
++	 * that one instead of setting it. */
++	smd_write_flag(santoni_smd.txinfo, FLAG_FTAIL, 1);
++	if (!smd_read_flag(santoni_smd.rxinfo, FLAG_FBLOCKREADINTR)) {
++		santoni_smd_kick();
++	}
++}
++
++/* Drop everything the RPM has queued so far and realign the read pointer
++ * with the current remote head. Used only for a stale partial packet that
++ * has not completed after a bounded wait, or for an unaligned word-mode
++ * length (corrupt pointers). */
++static void
++santoni_smd_rx_drop_all(void)
++{
++	if (!santoni_smd.rxinfo || !santoni_smd.rxfifo ||
++	    santoni_smd.fifo_size <= SMD_PACKET_HDR_LEN) return;
++	uint32_t head = smd_read32(santoni_smd.rxinfo, INFO_HEAD);
++	if (head > santoni_smd.fifo_size - 1u) return;
++	smd_write_flag(santoni_smd.rxinfo, FLAG_FHEAD, 0);
++	smd_write32(santoni_smd.rxinfo, INFO_TAIL, head);
++	smd_write_flag(santoni_smd.rxinfo, FLAG_FTAIL, 0);
++	santoni_smd_rx_space();
++	santoni_smd.rx_remaining = santoni_smd.rx_received = 0;
++	santoni_smd.rx_discard = false;
++	santoni_smd.resp_ready = false;
++	santoni_smd.resp_len = 0;
++}
++
+ /* Consume the header first, publishing tail space even for a partial packet.
+  * Linux qcom_smd_channel_intr retains pkt_size while awaiting the payload.
+  * Accumulate bounded replies; drain oversize packets without accepting a prefix. */
+@@ -3990,6 +4027,9 @@ santoni_smd_rx_drain(void)
+ 	if (smd_read_flag(santoni_smd.rxinfo, FLAG_FSTATE)) {
+ 		smd_write_flag(santoni_smd.rxinfo, FLAG_FSTATE, 0);
+ 	}
++	if (smd_read_flag(santoni_smd.rxinfo, FLAG_FTAIL)) {
++		smd_write_flag(santoni_smd.rxinfo, FLAG_FTAIL, 0);
++	}
+ 	if (!santoni_smd.rx_remaining) {
+ 		if (avail < SMD_PACKET_HDR_LEN) return false;
+ 		uint32_t pktlen = 0;
+@@ -3997,11 +4037,16 @@ santoni_smd_rx_drain(void)
+ 		tail = (tail + SMD_PACKET_HDR_LEN) & mask;
+ 		smd_write_flag(santoni_smd.rxinfo, FLAG_FHEAD, 0);
+ 		smd_write32(santoni_smd.rxinfo, INFO_TAIL, tail);
+-		smd_write_flag(santoni_smd.rxinfo, FLAG_FTAIL, 1);
+-		if (!smd_read_flag(santoni_smd.rxinfo, FLAG_FBLOCKREADINTR))
+-			santoni_smd_kick();
++		santoni_smd_rx_space();
+ 		if (santoni_smd.word && (pktlen & 3u)) {
+-			santoni_smd.open = false; /* invalid word-mode wire length */
++			/* An unaligned word-mode length means the FIFO pointers
++			 * are out of sync. Drop the entire queued stream up to
++			 * the observed head instead of closing the channel with
++			 * stale head/tail (which made the next send fail with
++			 * "tx fifo full (head 0 tail 72)"). */
++			printf("SANTONI RPM: bad word-mode pktlen %u "
++			    "(tail %u head %u)\n", pktlen, tail, head);
++			santoni_smd_rx_drop_all();
+ 			return false;
+ 		}
+ 		santoni_smd.rx_remaining = pktlen;
+@@ -4023,10 +4068,7 @@ santoni_smd_rx_drain(void)
+ 	santoni_smd.rx_remaining -= take;
+ 	tail = (tail + take) & mask;
+ 	smd_write32(santoni_smd.rxinfo, INFO_TAIL, tail);
+-	smd_write_flag(santoni_smd.rxinfo, FLAG_FTAIL, 1);
+-	if (!smd_read_flag(santoni_smd.rxinfo, FLAG_FBLOCKREADINTR)) {
+-		santoni_smd_kick();
+-	}
++	santoni_smd_rx_space();
+ 	if (santoni_smd.rx_remaining || santoni_smd.rx_discard) return false;
+ 	santoni_smd.resp_len = santoni_smd.rx_received;
+ 	santoni_smd.resp_ready = true;
+@@ -4046,13 +4088,15 @@ santoni_smd_send(const void *data, uint32_t len)
+ 	uint32_t tail = smd_read32(santoni_smd.txinfo, INFO_TAIL);
+ 	if (head > mask || tail > mask ||
+ 	    (santoni_smd.word && ((head | tail) & 3u))) return false;
+-	uint32_t avail = mask - ((head - tail) & mask);
++	/* Stock SMD keeps a four-byte full-FIFO reserve. */
++	uint32_t used = (head - tail) & mask;
++	uint32_t avail = santoni_smd.fifo_size - used;
++	avail = avail > 4u ? avail - 4u : 0u;
+ 	if (tlen >= santoni_smd.fifo_size || avail < tlen) {
+ 		printf("SANTONI RPM: tx fifo full (head %u tail %u)\n", head, tail);
+ 		return false;
+ 	}
+ 	uint32_t hdr[5] = {len, 0, 0, 0, 0};
+-	smd_write_flag(santoni_smd.txinfo, FLAG_FTAIL, 0);
+ 	santoni_smd_fifo_write(head, hdr, sizeof(hdr));
+ 	santoni_smd_fifo_write(head + SMD_PACKET_HDR_LEN, data, len);
+ 	smd_write32(santoni_smd.txinfo, INFO_HEAD,
+@@ -4097,6 +4141,20 @@ santoni_smd_open_channel(void)
+ 		santoni_smd.mapped = true;
+ 	}
+ 
++	/*
++	 * The old rx_drain cleared only the local open flag on a malformed
++	 * word-mode length while the RPM still had the channel OPENED. A full
++	 * reopen then reset our head to 0 but left the RPM's tail at 72, so
++	 * the next send failed with "tx fifo full (head 0 tail 72)". If both
++	 * sides still report OPENED, resume without touching the FIFO state.
++	 */
++	if (smd_read32(santoni_smd.txinfo, INFO_STATE) == SMD_OPENED &&
++	    smd_read32(santoni_smd.rxinfo, INFO_STATE) == SMD_OPENED) {
++		santoni_smd.open = true;
++		printf("SANTONI RPM: channel already open, resuming\n");
++		return true;
++	}
++
+ 	/* Linux qcom_smd_channel_reset + qcom_smd_channel_open, polled. */
+ 	santoni_smd.rx_remaining = santoni_smd.rx_received = 0;
+ 	santoni_smd.resp_ready = false;
+@@ -4144,53 +4202,62 @@ santoni_smd_open_channel(void)
+ }
+ 
+ /*
+- * Shared reply parse: records {type, len, data} after the 8-byte "req"
+- * header; "msg#" must echo our id, "err" carries text.
++ * Stock rpm-smd.c parses an ACK as struct msm_rpm_ack_msg:
++ *
++ *   uint32_t req, req_len, rsc_id, msg_len, id_ack;
++ *
++ * A normal ACK is exactly 20 bytes and id_ack echoes the request's msg_id.
++ * An error ACK appends an "err" KVP after those 20 bytes.  The previous
++ * parser expected a "req" service header followed by "msg#"/"err" KVPs,
++ * so every real ACK was discarded and the LDO vote loop always timed out
++ * with "no answer in 3 s" even though the RPM had answered.
+  */
+ static bool
+ santoni_rpm_parse_reply(unsigned ldo, uint32_t id)
+ {
+-	bool acked = false, err = false, seen_id = false;
+-	if (santoni_smd.resp_len < 8u ||
++	uint32_t id_ack = 0;
++
++	if (santoni_smd.resp_len < RPM_ACK_LEN ||
+ 	    santoni_smd.resp_len > sizeof(santoni_smd.resp)) {
+ 		printf("SANTONI RPM: L%u uV vote: FAILED (short %u)\n", ldo,
+ 		    santoni_smd.resp_len);
+ 		return false;
+ 	}
+-	uint32_t service = 0, hdr_len = 0;
+-	memcpy(&service, santoni_smd.resp, sizeof(service));
+-	memcpy(&hdr_len, santoni_smd.resp + 4, sizeof(hdr_len));
+-	if (service != RPM_MSG_REQ || hdr_len != santoni_smd.resp_len - 8u)
++	memcpy(&id_ack, santoni_smd.resp + 16u, sizeof(id_ack));
++	if (id_ack != id) {
++		printf("SANTONI RPM: unexpected ack id %u (want %u, len %u)\n",
++		    id_ack, id, santoni_smd.resp_len);
+ 		return false;
+-	uint32_t end = santoni_smd.resp_len;
+-	for (uint32_t i = 8u; i < end;) {
+-		if (end - i < 8u) return false;
+-		uint32_t type = 0, len = 0;
+-		memcpy(&type, santoni_smd.resp + i, sizeof(type));
+-		memcpy(&len, santoni_smd.resp + i + 4u, sizeof(len));
+-		i += 8u;
+-		if (len > end - i) return false;
+-		uint32_t padded = (len + 3u) & ~3u;
+-		if (padded > end - i) return false;
+-		if (type == RPM_MSG_MSG_ID) {
+-			if (len != 4u || seen_id) return false;
+-			seen_id = true;
+-			uint32_t rid = 0;
+-			memcpy(&rid, santoni_smd.resp + i, sizeof(rid));
+-			acked = rid == id;
+-		} else if (type == RPM_MSG_ERR) {
+-			uint32_t take = len > 63u ? 63u : len;
++	}
++	if (santoni_smd.resp_len > RPM_ACK_LEN) {
++		uint32_t key = 0, len = 0;
++
++		if (santoni_smd.resp_len >= RPM_ACK_LEN + 8u) {
++			memcpy(&key, santoni_smd.resp + RPM_ACK_LEN,
++			    sizeof(key));
++			memcpy(&len, santoni_smd.resp + RPM_ACK_LEN + 4u,
++			    sizeof(len));
++			uint32_t avail = santoni_smd.resp_len -
++			    (RPM_ACK_LEN + 8u);
++			uint32_t take = len < avail ? len : avail;
++			if (take > 63u) take = 63u;
+ 			char text[64];
+-			memcpy(text, santoni_smd.resp + i, take);
++			memcpy(text, santoni_smd.resp + RPM_ACK_LEN + 8u,
++			    take);
+ 			text[take] = 0;
+-			printf("SANTONI RPM: L%u: error '%s'\n", ldo, text);
+-			err = true;
++			printf("SANTONI RPM: L%u uV vote: NACK key %#x '%s'\n",
++			    ldo, key, text);
++		} else {
++			printf("SANTONI RPM: L%u uV vote: NACK len %u\n", ldo,
++			    santoni_smd.resp_len);
+ 		}
+-		i += padded;
++		return false;
+ 	}
+-	printf("SANTONI RPM: L%u uV vote: %s\n", ldo,
+-	    acked && !err ? "ok" : "FAILED");
+-	return acked && !err;
++	uint32_t ack[5];
++	memcpy(ack, santoni_smd.resp, sizeof(ack));
++	printf("SANTONI RPM: L%u uV vote: ok (ack %08x %08x %08x %08x %08x)\n",
++	    ldo, ack[0], ack[1], ack[2], ack[3], ack[4]);
++	return true;
+ }
+ 
+ /* ---------------- glink transport (ios-sailfish sweet_rpm.c port) ------- */
+@@ -4494,13 +4561,37 @@ santoni_rpm_ldo(unsigned ldo, uint32_t uv)
+ 		RPM_KEY_UV, 4u, uv,
+ 	};
+ 
+-	/* Discard replies already queued before this request was sent. */
++	/*
++	 * Finish a packet that the open handshake or the previous vote left
++	 * half-consumed. The old early return here wedged the channel forever:
++	 * every retry returned before it could ever drain again. If the packet
++	 * still does not complete after 500 ms it is stale; drop it and
++	 * realign the RX read pointer to the remote head so the new ACK is
++	 * parsed from a packet boundary.
++	 */
++	for (int ms = 0; ms < 500 && santoni_smd.rx_remaining; ms++) {
++		(void)santoni_smd_rx_drain();
++		if (santoni_smd.rx_remaining) {
++			delay(1000);
++		}
++	}
++	if (santoni_smd.rx_remaining) {
++		printf("SANTONI RPM: discarding stale partial rx packet "
++		    "(%u bytes) before L%u vote\n", santoni_smd.rx_remaining,
++		    ldo);
++		santoni_smd_rx_drop_all();
++	}
++	/* Discard complete replies already queued before this request. */
+ 	for (unsigned pending = 0; pending < SMD_ALLOC_TBL_SIZE; pending++) {
+ 		(void)santoni_smd_rx_drain();
+ 		if (!santoni_smd.resp_ready) break;
+ 		santoni_smd.resp_ready = false;
+ 	}
+-	if (santoni_smd.rx_remaining) return false;
++	if (santoni_smd.rx_remaining) {
++		printf("SANTONI RPM: discarding queued partial rx packet "
++		    "before L%u vote\n", ldo);
++		santoni_smd_rx_drop_all();
++	}
+ 	santoni_rpm_dump_region("pre ");
+ 	santoni_smd.resp_ready = false;
+ 	if (!santoni_smd_send(msg, sizeof(msg))) {
+@@ -4522,7 +4613,8 @@ santoni_rpm_ldo(unsigned ldo, uint32_t uv)
+ 	if (santoni_smd.resp_ready) {
+ 		return santoni_rpm_parse_reply(ldo, id);
+ 	}
+-	printf("SANTONI RPM: L%u: no answer in 3 s\n", ldo);
++	printf("SANTONI RPM: L%u: no answer in 3 s (rx remaining %u)\n", ldo,
++	    santoni_smd.rx_remaining);
+ 	return false;
+ }
+ 
