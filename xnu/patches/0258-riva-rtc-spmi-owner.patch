@@ -1,0 +1,121 @@
+diff --git a/bsd/dev/santoni_sdhci.c b/bsd/dev/santoni_sdhci.c
+index 6075711..ecd5ab2 100644
+--- a/bsd/dev/santoni_sdhci.c
++++ b/bsd/dev/santoni_sdhci.c
+@@ -3465,6 +3465,62 @@ santoni_spmi_diag_rtc(void)
+ 	return ap_owned[0];
+ }
+ 
++/*
++ * Temporarily change the SPMI ownership of the PPID 0x60 RTC channel.
++ * On riva the RTC channel (APID 57) is owned by EE2: the modem's time-of-day
++ * sync normally sets the PMIC RTC, while the AP (EE0) may only read it.
++ * The ownership table is in the SPMI config region at +0x700 + 4*APID and
++ * the owner is its low three bits. Returns true when the readback owner
++ * matches the request. The caller must restore the old owner.
++ */
++bool
++santoni_spmi_rtc_set_owner(unsigned owner, unsigned *old_owner)
++{
++	static vm_offset_t core, cnfg;
++	int apid = -1;
++	uint32_t raw, desired, back;
++
++	if (!core) {
++		core = ml_io_map(SPMI_CORE_PHYS, 0x1000);
++		cnfg = ml_io_map(SPMI_CNFG_PHYS, 0x2100);
++		if (!core || !cnfg) {
++			printf("SANTONI SPMI: RTC owner map failed\n");
++			return false;
++		}
++	}
++	for (int i = 0; i < SPMI_APID_MAX; i++) {
++		uint32_t map = *(volatile uint32_t *)(core + 0x800 + 4 * i);
++		if (map && ((map >> 8) & 0xfffU) == 0x60) {
++			apid = i;
++			break;
++		}
++	}
++	if (apid < 0) {
++		printf("SANTONI SPMI: RTC owner: no PPID 0x60 channel\n");
++		return false;
++	}
++	raw = *(volatile uint32_t *)(cnfg + SPMI_OWNERSHIP_REG(apid));
++	if (old_owner) {
++		*old_owner = raw & 0x7U;
++	}
++	printf("SANTONI SPMI: RTC apid %d owner raw %#x (owner %u) want %u\n",
++	    apid, raw, raw & 0x7U, owner);
++	if ((raw & 0x7U) == (owner & 0x7U)) {
++		return true;
++	}
++	desired = (raw & ~0x7U) | (owner & 0x7U);
++	printf("SANTONI SPMI: RTC owner write raw %#x -> %#x\n", raw,
++	    desired);
++	delay(2000000); /* let the persistent logger commit this line */
++	*(volatile uint32_t *)(cnfg + SPMI_OWNERSHIP_REG(apid)) = desired;
++	__asm__ volatile("dsb sy" ::: "memory");
++	delay(2000000);
++	back = *(volatile uint32_t *)(cnfg + SPMI_OWNERSHIP_REG(apid));
++	printf("SANTONI SPMI: RTC owner write readback raw %#x (owner %u)\n",
++	    back, back & 0x7U);
++	return (back & 0x7U) == (owner & 0x7U);
++}
++
+ /* One-line bring-up status for the boot console: rpm votes, PMIC read-back. */
+ static struct {
+ 	int l10, l5;                  /* 0 not voted, 1 ok, -1 failed */
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index ac45f65..01828b8 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -64,6 +64,8 @@ extern "C" bool santoni_spmi_write(uint32_t addr, uint8_t value);
+ extern "C" bool santoni_spmi_write_block(uint32_t addr, const uint8_t *data,
+     unsigned count);
+ extern "C" int santoni_spmi_diag_rtc(void);
++extern "C" bool santoni_spmi_rtc_set_owner(unsigned owner,
++    unsigned *old_owner);
+ #endif
+ #endif
+ 
+@@ -503,7 +505,7 @@ santoni_rtc_read_raw(uint32_t *seconds)
+ }
+ 
+ static bool
+-santoni_rtc_write_raw(uint32_t seconds, bool verbose)
++santoni_rtc_write_seq(uint32_t seconds, bool verbose)
+ {
+ 	uint8_t value[4], alarm = 0, ctrl = 0;
+ 	bool alarm_was_enabled = false, rtc_was_enabled = false;
+@@ -675,6 +677,31 @@ restore_alarm:
+ 	return false;
+ }
+ 
++static bool
++santoni_rtc_write_raw(uint32_t seconds, bool verbose)
++{
++	unsigned old_owner = 0;
++
++	if (!santoni_spmi_rtc_set_owner(0, &old_owner)) {
++		IOLog("SWEET RTC: could not take SPMI ownership of PPID 0x60; "
++		    "not writing the RTC\n");
++		IODelay(2000000);
++		return false;
++	}
++	if (verbose) {
++		IOLog("SWEET RTC: SPMI owner taken (was %u)\n", old_owner);
++		IODelay(1000000);
++	}
++	bool ok = santoni_rtc_write_seq(seconds, verbose);
++	if (!santoni_spmi_rtc_set_owner(old_owner, NULL)) {
++		IOLog("SWEET RTC: failed to restore SPMI owner %u\n", old_owner);
++	} else if (verbose) {
++		IOLog("SWEET RTC: SPMI owner restored to %u\n", old_owner);
++		IODelay(1000000);
++	}
++	return ok;
++}
++
+ bool
+ santoni_rtc_seed_late(uint32_t *seconds)
+ {
