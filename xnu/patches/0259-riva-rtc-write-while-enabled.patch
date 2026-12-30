@@ -1,0 +1,114 @@
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index 01828b8..9395081 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -517,11 +517,15 @@ santoni_rtc_write_seq(uint32_t seconds, bool verbose)
+ 	value[3] = (uint8_t)((seconds >> 24) & 0xffU);
+ 
+ 	/*
+-	 * Stock qpnp-rtc order: disable the alarm, disable the RTC, write
+-	 * WDATA0=0, WDATA1..3 as one three-byte burst, WDATA0, re-enable the
+-	 * RTC, restore the alarm. In verbose mode each write is announced
+-	 * 2 s before it happens so the 1 Hz persistent logger commits the
+-	 * step before the write that might reset the board.
++	 * The stock qpnp-rtc order disables the RTC before writing WDATA.
++	 * On riva that control write resets the board even after the AP has
++	 * taken SPMI ownership of the RTC channel (0258 proved the ownership
++	 * change works, but step2 disable still reset). The RTC is already
++	 * enabled at boot (ctrl=0x80), so keep it running and write only the
++	 * WDATA registers: clear WDATA0, WDATA1..3 as one three-byte burst,
++	 * then WDATA0. In verbose mode each write is announced 2 s before it
++	 * happens so the 1 Hz persistent logger commits the step before any
++	 * write that might reset the board.
+ 	 */
+ 	if (!santoni_spmi_read(SANTONI_RTC_ALARM_CTRL, &alarm)) {
+ 		if (verbose) {
+@@ -564,22 +568,15 @@ santoni_rtc_write_seq(uint32_t seconds, bool verbose)
+ 		    rtc_was_enabled ? 1 : 0);
+ 		IODelay(1000000);
+ 	}
+-	if (rtc_was_enabled) {
++	if (!rtc_was_enabled) {
+ 		if (verbose) {
+-			IOLog("SWEET RTC: step2 disabling RTC\n");
+-			IODelay(2000000);
+-		}
+-		if (!santoni_spmi_write(SANTONI_RTC_CTRL,
+-		    (uint8_t)(ctrl & ~SANTONI_RTC_ENABLE))) {
+-			if (verbose) {
+-				IOLog("SWEET RTC: step2 RTC disable failed\n");
+-			}
+-			goto restore_alarm;
+-		}
+-		if (verbose) {
+-			IOLog("SWEET RTC: step2 RTC disabled\n");
+-			IODelay(1000000);
++			IOLog("SWEET RTC: RTC is disabled; not writing WDATA\n");
+ 		}
++		goto restore_alarm;
++	}
++	if (verbose) {
++		IOLog("SWEET RTC: step2b RTC stays enabled; writing WDATA only\n");
++		IODelay(1000000);
+ 	}
+ 
+ 	if (verbose) {
+@@ -590,7 +587,7 @@ santoni_rtc_write_seq(uint32_t seconds, bool verbose)
+ 		if (verbose) {
+ 			IOLog("SWEET RTC: step3 WDATA0 clear failed\n");
+ 		}
+-		goto restore_rtc;
++		goto restore_alarm;
+ 	}
+ 
+ 	if (verbose) {
+@@ -602,7 +599,7 @@ santoni_rtc_write_seq(uint32_t seconds, bool verbose)
+ 		if (verbose) {
+ 			IOLog("SWEET RTC: step4 WDATA1..3 write failed\n");
+ 		}
+-		goto restore_rtc;
++		goto restore_alarm;
+ 	}
+ 
+ 	if (verbose) {
+@@ -613,25 +610,8 @@ santoni_rtc_write_seq(uint32_t seconds, bool verbose)
+ 		if (verbose) {
+ 			IOLog("SWEET RTC: step5 WDATA0 write failed\n");
+ 		}
+-		goto restore_rtc;
+-	}
+-
+-	if (verbose) {
+-		IOLog("SWEET RTC: step6 enabling RTC ctrl=%#x\n",
+-		    (uint8_t)(ctrl | SANTONI_RTC_ENABLE));
+-		IODelay(2000000);
+-	}
+-	if (!santoni_spmi_write(SANTONI_RTC_CTRL,
+-	    (uint8_t)(ctrl | SANTONI_RTC_ENABLE))) {
+-		if (verbose) {
+-			IOLog("SWEET RTC: step6 RTC enable failed\n");
+-		}
+ 		goto restore_alarm;
+ 	}
+-	if (verbose) {
+-		IOLog("SWEET RTC: step6 RTC enabled\n");
+-		IODelay(1000000);
+-	}
+ 
+ 	if (alarm_was_enabled) {
+ 		if (verbose) {
+@@ -659,14 +639,6 @@ santoni_rtc_write_seq(uint32_t seconds, bool verbose)
+ 	}
+ 	return true;
+ 
+-restore_rtc:
+-	if (rtc_was_enabled) {
+-		if (verbose) {
+-			IOLog("SWEET RTC: restoring RTC after failure\n");
+-		}
+-		(void)santoni_spmi_write(SANTONI_RTC_CTRL,
+-		    (uint8_t)(ctrl | SANTONI_RTC_ENABLE));
+-	}
+ restore_alarm:
+ 	if (alarm_was_enabled) {
+ 		if (verbose) {
