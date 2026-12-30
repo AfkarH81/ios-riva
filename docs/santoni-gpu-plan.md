@@ -1,5 +1,8 @@
 # Santoni GPU implementation plan
 
+> **Inherited santoni (A505/A5xx) reference — not the current riva (A308/A3xx)
+> status. See the [riva status](../status.md).**
+
 Updated: 2026-11-11. Current audited development checkpoint:
 `a688893`.
 [Evidence status](santoni-gpu-status.md) distinguishes hardware results from

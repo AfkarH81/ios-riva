@@ -206,7 +206,7 @@ def main():
                 f'  {count} FDTs, {total} bytes, at kernel+{start:#x}, no lookup table\n'
                 f'  first board(s): {", ".join(boards) or "?"}\n'
                 '  Nothing here is appendable: on this board the shim image carries\n'
-                '  no DTB table at all (see docs/riva-flash.md step 2).')
+                '  no DTB table at all (see docs/riva-port.md).')
         raise SystemExit('no QCDT table and no appended FDTs in the kernel field: '
                          'this does not look like a stock Qualcomm boot image')
     if len(found) > 1:

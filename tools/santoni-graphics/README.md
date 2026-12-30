@@ -1,5 +1,8 @@
 # Santoni graphics userspace transport
 
+> **Inherited santoni (A505/A5xx) reference; the current riva (A308/A3xx) GPU
+> path is disabled and not implemented. See the [riva status](../../status.md).**
+
 `client.c` implements the production v1 BO allocation, managed CPU mappings,
 pointer-free IB submission, fences and cache-preparation interface. It validates
 the reported 4 KiB page size, GPU window, allocation limits and returned leases.

@@ -129,7 +129,7 @@ fi
 
 # Append the Qualcomm device tree table (QCDT) so LK finds a matching DTB at
 # kernel_addr + image_size. Extract it from the *stock* boot.img of the target;
-# see docs/riva-flash.md. Without it LK has no DTB for the board and the
+# see tools/extract_qcdt.py. Without it LK has no DTB for the board and the
 # bootloader will not hand the shim a /chosen node.
 DTBS="../resources/${DEVICE}_appended_dtbs.bin"
 if [ -f "$DTBS" ]; then

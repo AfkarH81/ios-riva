@@ -1,5 +1,8 @@
 # Santoni graphics status
 
+> **Inherited santoni (A505/A5xx) reference — not the current riva (A308/A3xx)
+> status. See the [riva status](../status.md).**
+
 Updated: 2026-11-11. This page describes the audited development checkpoint and
 identified hardware evidence. It does not equate a build or model result with
 accelerated UI on the device.

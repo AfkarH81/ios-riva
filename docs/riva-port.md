@@ -1,19 +1,19 @@
 # riva port report — Redmi 5A (MSM8917) on the Sweet XNU chain
 
 ```
-status:  iOS 16.7.16 / XNU 8796 boots on hardware; touchscreen works; Setup
-         skipped to home/Settings; side buttons (Power/Volume) supported,
-         front capacitive keys not functional; GPU A308/A3xx not implemented;
-         rootfs on userdata p49
+status:  iOS 16.7.16 / XNU 8796 boots on hardware; native 720x1280 @2x display
+         with CPU rendering; touch works; battery/charging works; side buttons
+         (Power/Volume) supported; front capacitive keys not functional; RTC
+         write/seed under test; GPU A308/A3xx not implemented; rootfs on
+         userdata p49
 branch:  riva
 base:    531aeac (ios-santoni, santoni branch)
 target:  Xiaomi Redmi 5A, 2 GB / 16 GB (riva), MSM8917, Adreno 308
 ```
 
-This branch ports the santoni bring-up to the Redmi 5A. It does **not** change
-the iOS version: the kernel remains XNU 8796 / iOS 16 with the iPhone X
-(D22AP) userland identity. See [ios12-plan.md](ios12-plan.md) for the iOS 12
-re-base, which is a separate and much larger project.
+This branch ports the santoni bring-up to the Redmi 5A. It keeps the XNU 8796
+/ iOS 16 kernel with the iPhone X (D22AP) userland identity; a kernel/userland
+re-base is not planned.
 
 ## Why this port is small
 
@@ -58,7 +58,7 @@ carries no `santonigpu*` argument, so the GPU stays in mode 0 (disabled). The
 riva build also skips the A505 host contracts (see *Verification*). Riva's GPU
 is Adreno 308 (A3xx); an A3xx backend, A300 firmware, command processor and
 Mesa/freedreno A3xx userspace are not implemented yet. The UI uses CPU display
-rendering.
+rendering. GPU is the next milestone; Metal is later.
 
 ## Changes in this branch
 
@@ -109,16 +109,16 @@ Run on this Linux host (Arch, clang 23, Python 3.14):
 | ADT size / CPU nodes | riva 7292 B / 4 CPUs; santoni 10536 B / 8 CPUs (unchanged) |
 | `tools/extract_qcdt.py` | finds and validates a synthetic QCDT; refuses an image without one |
 
-Hardware verification (2026-12-20):
+Hardware verification (updated 2026-12-30):
 
-1. **The kernel has been compiled for riva** by `.github/workflows/xnu.yml`
-   (`macos-15`, `MACHINE_CONFIG=SANTONI`; the riva ADT and command line are
-   per-board). The FTS kernel is commit `e1e31ec` / branch `riva-kernel`.
-2. **The phone boots iOS 16.7.16 / XNU 8796 and the touchscreen works**, with
-   the rootfs on userdata p49 (see [riva-boot-status.md](riva-boot-status.md)
-   section 9 and [status.md](status.md)).
-3. GPU acceleration (A308/A3xx) is **not** verified; the A505 chain stays
-   disabled.
+1. **The kernel is compiled for riva** by `.github/workflows/xnu.yml`
+   (`macos-15-intel`, `MACHINE_CONFIG=SANTONI`; the riva ADT and command line
+   are per-board). The kernel is published to the `riva-kernel` branch.
+2. **The phone boots iOS 16.7.16 / XNU 8796** with the rootfs on userdata p49;
+   touch and battery/charging work (see [../status.md](../status.md) and
+   [status.md](status.md)).
+3. RTC write/seed is under test (patches 0255/0257); GPU acceleration
+   (A308/A3xx) is **not** implemented; the A505 chain stays disabled.
 
 ## Open risks
 
@@ -127,11 +127,8 @@ Hardware verification (2026-12-20):
 | Panel variant | riva shipped more than one panel supplier. Nothing drives the panel (the UI is copied into ABL's continuous-splash buffer), so this only matters if the splash is dark or the resolution differs. | `adb shell dmesg` on stock, or the vendor DTS `qcom,mdss_dsi_*` node |
 | Touch variant | Some units use GT911 rather than FT5306 at `0x5d` instead of `0x38`. | vendor DTS + `SANTONI TOUCH:` probe line in the kernel log |
 | 2 GB RAM | Usable budget is 640 MiB (pmap window), same as santoni, so it is not a new constraint — but iOS 16 in 640 MiB is tight. | boot time and jetsam behaviour |
-| 16 GB storage | Probably the binding constraint. `tools/mkiosroot.sh` defaults to a **16 GiB** image; `/data` on a 16 GB riva is ~10 GiB. An iOS 16 HFS+ root will not fit. | `adb shell df /data` on stock, then size the image |
+| 16 GB storage | The stock `userdata` (~10 GiB) is too small for the iOS 16 HFS+ root; the device has been repartitioned (`system` 100 MiB, `userdata` ~13.1 GiB) with the v2 tools. | [partition tools](../tools/riva-partitions/README.md); confirm the target layout before flashing |
 | DTB table | Without the stock QCDT, LK has no DTB for the board and the shim gets no `/chosen`. | `tools/extract_qcdt.py` on the stock boot.img |
-
-The storage point is the strongest argument for the iOS 12 phase: it is not
-only a RAM question.
 
 ## What the vendor source should confirm
 
@@ -147,9 +144,10 @@ kernel tree is still worth having for three things mainline cannot answer:
 
 ## Hardware status
 
-The hardware boots are recorded in [riva-boot-status.md](riva-boot-status.md).
-The final verified state is iOS 16.7.16 / XNU 8796 booted with touchscreen
-working, Setup Assistant skipped to the home screen/Settings, and the rootfs on
-userdata p49 (2026-12-20). The front capacitive Menu/Home/Back keys have no
-function; side buttons (Power/Volume) are the supported path. GPU A308/A3xx
-acceleration is still not implemented.
+Current hardware state (2026-12-30): iOS 16.7.16 / XNU 8796 boots with the
+native 720x1280 @2x display; touch and battery/charging work; Setup Assistant
+is skipped to home/Settings; the rootfs lives on userdata p49. The front
+capacitive Menu/Home/Back keys have no function; Power/Volume are the supported
+side-button path. RTC write/seed is under test; GPU A308/A3xx acceleration is
+not implemented and is the next milestone (Metal later). See
+[../status.md](../status.md) for the current status.
