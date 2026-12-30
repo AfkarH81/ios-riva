@@ -1,0 +1,284 @@
+diff --git a/bsd/dev/santoni_sdhci.c b/bsd/dev/santoni_sdhci.c
+index 0af6eef..6075711 100644
+--- a/bsd/dev/santoni_sdhci.c
++++ b/bsd/dev/santoni_sdhci.c
+@@ -3233,7 +3233,7 @@ santoni_spmi_rw_locked(uint32_t addr, bool write, uint8_t *value,
+ 	/* The 32-bit address carries the full PPID in bits 19:8, so USID 1
+ 	 * (PPID 0x1bc for the PM8937 LPG) is not truncated. Up to 4095. */
+ 	static uint16_t apid_for_periph[4096];
+-	static bool lpg_diag, lpg_write_diag, rtc_write_diag;
++	static bool lpg_diag, lpg_write_diag;
+ 	uint16_t ppid = (addr >> 8) & 0xfffU;
+ 	int apid = (int)apid_for_periph[ppid] - 1;
+ 
+@@ -3260,8 +3260,11 @@ santoni_spmi_rw_locked(uint32_t addr, bool write, uint8_t *value,
+ 	 * The same PPID can have one channel per execution environment;
+ 	 * prefer the channel owned by the AP (EE 0). The ownership table is
+ 	 * in the config region at +0x700 + 4*APID (stock spmi-pmic-arb.c).
+-	 * A read may use a fallback channel, but an RTC write must never
+-	 * target a channel owned by another EE.
++	 * That ownership is used for interrupt routing: the stock Linux
++	 * driver only checks it when mapping IRQs, never in the SPMI
++	 * read/write path. Data accesses therefore use the channel found
++	 * in the APID map even when another EE owns it (the riva RTC PPID
++	 * 0x60 is owned by EE 2 and has no AP-owned channel).
+ 	 */
+ 	if (apid < 0) {
+ 		int fallback = -1;
+@@ -3299,19 +3302,6 @@ santoni_spmi_rw_locked(uint32_t addr, bool write, uint8_t *value,
+ 		lpg_diag = true;
+ 		printf("SANTONI SPMI: LPG PPID=%#x apid=%d\n", ppid, apid);
+ 	}
+-	if (write && (ppid == 0x60 || ppid == 0x61)) {
+-		uint32_t owner = *(volatile uint32_t *)(cnfg +
+-		    SPMI_OWNERSHIP_REG(apid)) & 0x7U;
+-		if (owner != SPMI_EE_AP) {
+-			if (!rtc_write_diag) {
+-				rtc_write_diag = true;
+-				printf("SANTONI SPMI: RTC/alarm ppid %#x write "
+-				    "refused, apid %d owner %u (not EE %u)\n",
+-				    ppid, apid, owner, SPMI_EE_AP);
+-			}
+-			return false;
+-		}
+-	}
+ 	vm_offset_t port;
+ 	if (write) {
+ 		if (!channels[apid]) {
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index 2c02df7..ac45f65 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -39,6 +39,7 @@
+ #include <IOKit/pwr_mgt/RootDomain.h>
+ #include <IOKit/IOKitKeys.h>
+ #include <IOKit/IOTimeStamp.h>
++#include <IOKit/IOLib.h>
+ #include <IOKit/IOUserClient.h>
+ #include <IOKit/IOKitDiagnosticsUserClient.h>
+ #include <IOKit/IOUserServer.h>
+@@ -522,136 +523,136 @@ santoni_rtc_write_raw(uint32_t seconds, bool verbose)
+ 	 */
+ 	if (!santoni_spmi_read(SANTONI_RTC_ALARM_CTRL, &alarm)) {
+ 		if (verbose) {
+-			kprintf("SWEET RTC: step1 alarm read failed\n");
++			IOLog("SWEET RTC: step1 alarm read failed\n");
+ 		}
+ 		return false;
+ 	}
+ 	if (verbose) {
+-		kprintf("SWEET RTC: step1 alarm ctrl=%#x\n", alarm);
++		IOLog("SWEET RTC: step1 alarm ctrl=%#x\n", alarm);
+ 		IODelay(1000000);
+ 	}
+ 	if (alarm & SANTONI_RTC_ALARM_ENABLE) {
+ 		alarm_was_enabled = true;
+ 		if (verbose) {
+-			kprintf("SWEET RTC: step1 disabling alarm\n");
++			IOLog("SWEET RTC: step1 disabling alarm\n");
+ 			IODelay(2000000);
+ 		}
+ 		if (!santoni_spmi_write(SANTONI_RTC_ALARM_CTRL,
+ 		    (uint8_t)(alarm & ~SANTONI_RTC_ALARM_ENABLE))) {
+ 			if (verbose) {
+-				kprintf("SWEET RTC: step1 alarm disable failed\n");
++				IOLog("SWEET RTC: step1 alarm disable failed\n");
+ 			}
+ 			return false;
+ 		}
+ 		if (verbose) {
+-			kprintf("SWEET RTC: step1 alarm disabled\n");
++			IOLog("SWEET RTC: step1 alarm disabled\n");
+ 			IODelay(1000000);
+ 		}
+ 	}
+ 
+ 	if (!santoni_spmi_read(SANTONI_RTC_CTRL, &ctrl)) {
+ 		if (verbose) {
+-			kprintf("SWEET RTC: step2 ctrl read failed\n");
++			IOLog("SWEET RTC: step2 ctrl read failed\n");
+ 		}
+ 		goto restore_alarm;
+ 	}
+ 	rtc_was_enabled = (ctrl & SANTONI_RTC_ENABLE) != 0;
+ 	if (verbose) {
+-		kprintf("SWEET RTC: step2 ctrl=%#x (enabled=%d)\n", ctrl,
++		IOLog("SWEET RTC: step2 ctrl=%#x (enabled=%d)\n", ctrl,
+ 		    rtc_was_enabled ? 1 : 0);
+ 		IODelay(1000000);
+ 	}
+ 	if (rtc_was_enabled) {
+ 		if (verbose) {
+-			kprintf("SWEET RTC: step2 disabling RTC\n");
++			IOLog("SWEET RTC: step2 disabling RTC\n");
+ 			IODelay(2000000);
+ 		}
+ 		if (!santoni_spmi_write(SANTONI_RTC_CTRL,
+ 		    (uint8_t)(ctrl & ~SANTONI_RTC_ENABLE))) {
+ 			if (verbose) {
+-				kprintf("SWEET RTC: step2 RTC disable failed\n");
++				IOLog("SWEET RTC: step2 RTC disable failed\n");
+ 			}
+ 			goto restore_alarm;
+ 		}
+ 		if (verbose) {
+-			kprintf("SWEET RTC: step2 RTC disabled\n");
++			IOLog("SWEET RTC: step2 RTC disabled\n");
+ 			IODelay(1000000);
+ 		}
+ 	}
+ 
+ 	if (verbose) {
+-		kprintf("SWEET RTC: step3 WDATA0=0\n");
++		IOLog("SWEET RTC: step3 WDATA0=0\n");
+ 		IODelay(2000000);
+ 	}
+ 	if (!santoni_spmi_write(SANTONI_RTC_WRITE, 0)) {
+ 		if (verbose) {
+-			kprintf("SWEET RTC: step3 WDATA0 clear failed\n");
++			IOLog("SWEET RTC: step3 WDATA0 clear failed\n");
+ 		}
+ 		goto restore_rtc;
+ 	}
+ 
+ 	if (verbose) {
+-		kprintf("SWEET RTC: step4 WDATA1..3=%02x %02x %02x\n",
++		IOLog("SWEET RTC: step4 WDATA1..3=%02x %02x %02x\n",
+ 		    value[1], value[2], value[3]);
+ 		IODelay(2000000);
+ 	}
+ 	if (!santoni_spmi_write_block(SANTONI_RTC_WRITE + 1, &value[1], 3)) {
+ 		if (verbose) {
+-			kprintf("SWEET RTC: step4 WDATA1..3 write failed\n");
++			IOLog("SWEET RTC: step4 WDATA1..3 write failed\n");
+ 		}
+ 		goto restore_rtc;
+ 	}
+ 
+ 	if (verbose) {
+-		kprintf("SWEET RTC: step5 WDATA0=%02x\n", value[0]);
++		IOLog("SWEET RTC: step5 WDATA0=%02x\n", value[0]);
+ 		IODelay(2000000);
+ 	}
+ 	if (!santoni_spmi_write(SANTONI_RTC_WRITE, value[0])) {
+ 		if (verbose) {
+-			kprintf("SWEET RTC: step5 WDATA0 write failed\n");
++			IOLog("SWEET RTC: step5 WDATA0 write failed\n");
+ 		}
+ 		goto restore_rtc;
+ 	}
+ 
+ 	if (verbose) {
+-		kprintf("SWEET RTC: step6 enabling RTC ctrl=%#x\n",
++		IOLog("SWEET RTC: step6 enabling RTC ctrl=%#x\n",
+ 		    (uint8_t)(ctrl | SANTONI_RTC_ENABLE));
+ 		IODelay(2000000);
+ 	}
+ 	if (!santoni_spmi_write(SANTONI_RTC_CTRL,
+ 	    (uint8_t)(ctrl | SANTONI_RTC_ENABLE))) {
+ 		if (verbose) {
+-			kprintf("SWEET RTC: step6 RTC enable failed\n");
++			IOLog("SWEET RTC: step6 RTC enable failed\n");
+ 		}
+ 		goto restore_alarm;
+ 	}
+ 	if (verbose) {
+-		kprintf("SWEET RTC: step6 RTC enabled\n");
++		IOLog("SWEET RTC: step6 RTC enabled\n");
+ 		IODelay(1000000);
+ 	}
+ 
+ 	if (alarm_was_enabled) {
+ 		if (verbose) {
+-			kprintf("SWEET RTC: step7 restoring alarm\n");
++			IOLog("SWEET RTC: step7 restoring alarm\n");
+ 			IODelay(2000000);
+ 		}
+ 		if (!santoni_spmi_write(SANTONI_RTC_ALARM_CTRL, alarm)) {
+ 			if (verbose) {
+-				kprintf("SWEET RTC: step7 alarm restore failed\n");
++				IOLog("SWEET RTC: step7 alarm restore failed\n");
+ 			}
+ 			return false;
+ 		}
+ 		if (verbose) {
+-			kprintf("SWEET RTC: step7 alarm restored\n");
++			IOLog("SWEET RTC: step7 alarm restored\n");
+ 			IODelay(1000000);
+ 		}
+ 	}
+ 
+ 	if (santoni_rtc_read_raw(&back) && verbose) {
+-		kprintf("SWEET RTC: readback %u\n", back);
++		IOLog("SWEET RTC: readback %u\n", back);
+ 	}
+ 	if (verbose) {
+-		kprintf("SWEET RTC: write %u done\n", seconds);
++		IOLog("SWEET RTC: write %u done\n", seconds);
+ 		IODelay(1000000);
+ 	}
+ 	return true;
+@@ -659,7 +660,7 @@ santoni_rtc_write_raw(uint32_t seconds, bool verbose)
+ restore_rtc:
+ 	if (rtc_was_enabled) {
+ 		if (verbose) {
+-			kprintf("SWEET RTC: restoring RTC after failure\n");
++			IOLog("SWEET RTC: restoring RTC after failure\n");
+ 		}
+ 		(void)santoni_spmi_write(SANTONI_RTC_CTRL,
+ 		    (uint8_t)(ctrl | SANTONI_RTC_ENABLE));
+@@ -667,7 +668,7 @@ restore_rtc:
+ restore_alarm:
+ 	if (alarm_was_enabled) {
+ 		if (verbose) {
+-			kprintf("SWEET RTC: restoring alarm after failure\n");
++			IOLog("SWEET RTC: restoring alarm after failure\n");
+ 		}
+ 		(void)santoni_spmi_write(SANTONI_RTC_ALARM_CTRL, alarm);
+ 	}
+@@ -689,29 +690,28 @@ santoni_rtc_seed_late(uint32_t *seconds)
+ 		*seconds = current;
+ 		return false;
+ 	}
+-	kprintf("SWEET RTC: late seed for raw %u\n", current);
++	IOLog("SWEET RTC: late seed for raw %u\n", current);
+ 	IODelay(2000000); /* let the persistent logger flush this line */
+ 	ap_channels = santoni_spmi_diag_rtc();
+ 	IODelay(3000000); /* commit the channel/owner lines */
+ 	if (ap_channels <= 0) {
+-		kprintf("SWEET RTC: PPID 0x60 has no AP-owned channel; "
+-		    "skipping the RTC write\n");
++		IOLog("SWEET RTC: PPID 0x60 has no AP-owned channel "
++		    "(IRQ owner is another EE); trying the stock write anyway\n");
+ 		IODelay(2000000);
+-		return false;
+ 	}
+ 	if (!santoni_spmi_read(SANTONI_RTC_CTRL, &ctrl)) {
+-		kprintf("SWEET RTC: ctrl read failed; not seeding\n");
++		IOLog("SWEET RTC: ctrl read failed; not seeding\n");
+ 		IODelay(2000000);
+ 		return false;
+ 	}
+-	kprintf("SWEET RTC: RTC ctrl=%#x before seed\n", ctrl);
++	IOLog("SWEET RTC: RTC ctrl=%#x before seed\n", ctrl);
+ 	IODelay(2000000);
+ 	if (!santoni_rtc_write_raw(seed, true)) {
+-		kprintf("SWEET RTC: late seed write %u failed\n", seed);
++		IOLog("SWEET RTC: late seed write %u failed\n", seed);
+ 		IODelay(2000000);
+ 		return false;
+ 	}
+-	kprintf("SWEET RTC: seeded PM8937 RTC to %u from sweetrtc boot arg\n",
++	IOLog("SWEET RTC: seeded PM8937 RTC to %u from sweetrtc boot arg\n",
+ 	    seed);
+ 	IODelay(2000000);
+ 	*seconds = seed;
+@@ -928,7 +928,7 @@ IOPlatformExpert::setUTCTimeOfDay(clock_sec_t secs, __unused clock_nsec_t nsecs)
+ 		if (santoni_rtc_write_raw((uint32_t)secs, false)) {
+ 			return;
+ 		}
+-		kprintf("SWEET RTC: set to %lld failed\n", (long long)secs);
++		IOLog("SWEET RTC: set to %lld failed\n", (long long)secs);
+ 	}
+ #endif
+ 	setGMTTimeOfDay(secs);
