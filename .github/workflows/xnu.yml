@@ -1,4 +1,4 @@
-# CI retry: 2026-12-30 11:50 UTC (runner acquisition retry for 0255+0256+0257)
+# CI retry: 2026-12-30 13:54 UTC (runner/setup infrastructure retry)
 name: xnu
 
 # GitHub may cancel the macos-15-intel build with "The job was not acquired by
